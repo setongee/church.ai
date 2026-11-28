@@ -45,12 +45,15 @@ export interface PostUpload {
   instagramMediaId?: string;
   instagramPermalink?: string;
   instagramPublishedAt?: string;
+  whatsappGroup?: { id: string; name: string };
+  whatsappSentAt?: string;
+  whatsappError?: string;
   createdAt: string;
 }
 
 export const listPostUploads = () => req<PostUpload[]>("");
 export const getPostUpload = (id: string) => req<PostUpload>(`/${id}`);
-export const updatePostUpload = (id: string, patch: Partial<Pick<PostUpload, "caption" | "notes" | "tone" | "title">>) => req<PostUpload>(`/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+export const updatePostUpload = (id: string, patch: Partial<Pick<PostUpload, "caption" | "notes" | "tone" | "title">> & { whatsappGroup?: { id: string; name: string } | null }) => req<PostUpload>(`/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
 export const rewriteCaptions = (id: string, input: { notes?: string; tone?: string }) => req<PostUpload>(`/${id}/captions`, { method: "POST", body: JSON.stringify(input) });
 export const publishPostUpload = (id: string, caption: string) => req<PostUpload>(`/${id}/publish`, { method: "POST", body: JSON.stringify({ caption }) });
 export const setPostMusic = (id: string, input: { trackId: string; level?: number }) => req<PostUpload>(`/${id}/music`, { method: "POST", body: JSON.stringify(input) });

@@ -34,7 +34,7 @@ export const ROLE_PATHS: Record<TeamRole, string[]> = {
   design: [...STUDIO_PATHS, ...PUBLISHED_PATHS, "/analytics"],
   audio: ["/audio-lab"],
   social: [...STUDIO_PATHS, ...PUBLISHED_PATHS, "/analytics", "/quotes", "/sessions"],
-  manager: ["/services", "/sessions", "/quotes", "/audio-lab", "/activity", "/analytics", ...STUDIO_PATHS, ...PUBLISHED_PATHS],
+  manager: ["/services", "/sessions", "/quotes", "/audio-lab", "/activity", "/analytics", "/church-bot", ...STUDIO_PATHS, ...PUBLISHED_PATHS],
 };
 
 const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);

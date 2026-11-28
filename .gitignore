@@ -2,3 +2,7 @@
 # Downloaded Bible XML (re-downloadable from the Present screen)
 backend/data/bibles/
 .dev/
+
+# The linked WhatsApp number's saved session (a secret)
+backend/.whatsapp-auth/
+.whatsapp-auth/

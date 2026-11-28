@@ -1,0 +1,124 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestBaileysVersion, useMultiFileAuthState } from '@whiskeysockets/baileys';
+
+// Posts to WhatsApp groups from a dedicated number linked as a "linked device" (scan a QR once, like WhatsApp Web).
+// This is the unofficial route: use a number that is only for this app, and keep the volume low.
+const AUTH_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.whatsapp-auth');
+const logger = pino({ level: 'silent' });
+
+let sock = null;
+let starting = null;
+let wantConnected = false;
+const state = { status: 'disconnected', qr: '', number: '', error: '' };
+
+// Things that want to hear incoming group messages (the church bot). Each handler gets ({ msg, me }) and must never throw out of here.
+const messageHandlers = new Set();
+export const onGroupMessage = (fn) => {
+  messageHandlers.add(fn);
+  return () => messageHandlers.delete(fn);
+};
+// Who the linked number is: its phone id and its newer "LID" id (groups may mention either one).
+const myIds = () => [sock?.user?.id, sock?.user?.lid].filter(Boolean);
+
+export const hasSavedSession = () => fs.existsSync(path.join(AUTH_DIR, 'creds.json'));
+export const whatsappStatus = () => ({ ...state });
+
+async function open() {
+  const { state: auth, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  state.status = 'connecting';
+  state.error = '';
+  const s = makeWASocket({ auth, version, logger, browser: Browsers.macOS('Desktop'), markOnlineOnConnect: false, syncFullHistory: false });
+  sock = s;
+  s.ev.on('creds.update', saveCreds);
+  s.ev.on('messages.upsert', ({ messages, type }) => {
+    if (s !== sock || type !== 'notify' || !messageHandlers.size) return; // 'notify' = new messages (not history)
+    for (const msg of messages) {
+      if (msg.key?.fromMe || !/@g\.us$/.test(msg.key?.remoteJid || '') || !msg.message) continue;
+      for (const fn of messageHandlers) Promise.resolve(fn({ msg, me: myIds() })).catch((e) => console.error('[whatsapp] message handler failed', e.message));
+    }
+  });
+  s.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (s !== sock) return;
+    if (qr) {
+      state.status = 'qr';
+      state.qr = await QRCode.toDataURL(qr, { margin: 1, width: 280 });
+    }
+    if (connection === 'open') {
+      state.status = 'connected';
+      state.qr = '';
+      state.number = (s.user?.id ?? '').split(':')[0].split('@')[0];
+    }
+    if (connection === 'close') {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      sock = null;
+      state.qr = '';
+      if (code === DisconnectReason.loggedOut) {
+        // Unlinked from the phone: the saved session is useless now.
+        fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+        Object.assign(state, { status: 'disconnected', number: '', error: 'This number was unlinked from WhatsApp. Connect it again.' });
+        wantConnected = false;
+      } else if (wantConnected) {
+        state.status = 'connecting';
+        setTimeout(() => start().catch((e) => console.error('[whatsapp] reconnect failed', e.message)), code === DisconnectReason.restartRequired ? 0 : 3000);
+      } else state.status = 'disconnected';
+    }
+  });
+}
+
+// Starts (or resumes) the connection. With no saved session this produces a QR code to scan.
+export function start() {
+  wantConnected = true;
+  if (sock || starting) return starting ?? Promise.resolve();
+  starting = open().finally(() => (starting = null));
+  return starting;
+}
+
+export async function logoutWhatsapp() {
+  wantConnected = false;
+  const s = sock;
+  sock = null;
+  try {
+    await s?.logout();
+  } catch {
+    s?.end(undefined);
+  }
+  fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+  Object.assign(state, { status: 'disconnected', qr: '', number: '', error: '' });
+}
+
+function ready() {
+  if (!sock || state.status !== 'connected') throw Object.assign(new Error('WhatsApp isn’t connected. Link the number first.'), { status: 409 });
+  return sock;
+}
+
+export async function listGroups() {
+  const groups = await ready().groupFetchAllParticipating();
+  return Object.values(groups)
+    .map((g) => ({ id: g.id, name: g.subject, size: g.participants?.length ?? 0 }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// `file` is a local path to a picture or video; `text` is the message (or the caption when there's a file).
+export async function sendToGroup({ groupId, text = '', file, kind }) {
+  const s = ready();
+  if (!/@g\.us$/.test(groupId || '')) throw Object.assign(new Error('Pick a WhatsApp group first.'), { status: 400 });
+  const caption = String(text).trim();
+  if (!file) {
+    if (!caption) throw Object.assign(new Error('Nothing to send.'), { status: 400 });
+    return s.sendMessage(groupId, { text: caption });
+  }
+  const media = { url: file };
+  return s.sendMessage(groupId, kind === 'video' ? { video: media, caption, mimetype: 'video/mp4' } : { image: media, caption });
+}
+
+// Sends anything Baileys can send (text with mentions, an image buffer...) to a group; `quoted` is the message being replied to.
+export async function sendRaw(groupId, content, quoted) {
+  const s = ready();
+  if (!/@g\.us$/.test(groupId || '')) throw Object.assign(new Error('Pick a WhatsApp group first.'), { status: 400 });
+  return s.sendMessage(groupId, content, quoted ? { quoted } : undefined);
+}

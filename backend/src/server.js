@@ -26,6 +26,10 @@ import boardRoutes from "./routes/board.routes.js";
 import submissionRoutes from "./routes/submission.routes.js";
 import roleRoutes from "./routes/role.routes.js";
 import { liveNow } from "./controllers/live.controller.js";
+import whatsappRoutes from "./routes/whatsapp.routes.js";
+import churchBotRoutes from "./routes/churchBot.routes.js";
+import { startChurchBot } from "./services/churchBot.service.js";
+import { hasSavedSession, start as startWhatsapp } from "./services/whatsapp.service.js";
 import { seedRoles } from "./models/Role.model.js";
 import { dashboard } from "./controllers/dashboard.controller.js";
 import { asyncHandler } from "./utils/asyncHandler.js";
@@ -132,6 +136,8 @@ app.use("/api/carousels", studio, carouselRoutes);
 app.use("/api/editor", imageStudio, studioDraftOnly, editorRoutes);
 // Analytics and Instagram reports: the people who manage services and publish content (and admins).
 app.use("/api/post-uploads", studio, postUploadRoutes);
+app.use("/api/whatsapp", studio, whatsappRoutes);
+app.use("/api/church-bot", churchBotRoutes);
 app.use("/api/analytics", requireRole("manager", "design", "social"), analyticsRoutes);
 app.use("/api/audio-lab", requireRole("audio", "manager"), audioLabRoutes);
 // Anyone who isn't an admin changes Present only on their own device (see lib/draft.ts on the frontend); the server
@@ -219,11 +225,14 @@ async function start() {
   startContentScheduler();
   startReminders();
   startCallScheduler();
+  startChurchBot();
   await endLegacySessions();
   await seedRoles();
   httpServer.listen(env.port, () => {
     console.log(`[server] listening on http://localhost:${env.port}`);
   });
+  // Reconnect the linked WhatsApp number if one was set up before (no QR needed again).
+  if (hasSavedSession()) startWhatsapp().catch((err) => console.error("[whatsapp] could not resume", err.message));
 }
 
 start().catch((err) => {

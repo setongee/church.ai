@@ -4,6 +4,7 @@ import { User } from '../models/User.model.js';
 import { publishUploadToInstagram } from './postUpload.service.js';
 import { InstagramApiError, InstagramConfigError } from './instagram.service.js';
 import { notify } from './notification.service.js';
+import { sendUploadToWhatsapp } from './whatsappPost.service.js';
 
 // Posts the content calendar's scheduled items when their time comes, and nudges owners about items still missing media.
 // Safe to run on several servers at once: an item is claimed with one atomic update, so only one of them can post it.
@@ -62,7 +63,10 @@ async function postClaimed(item) {
     throw Object.assign(new Error(reason), { status: err instanceof InstagramConfigError ? 400 : 502 });
   }
   const done = await ContentItem.findByIdAndUpdate(item._id, { status: 'published', publishedAt: upload.instagramPublishedAt || new Date(), instagramMediaId: upload.instagramMediaId, instagramPermalink: upload.instagramPermalink || '', error: '', publishStartedAt: null }, { new: true });
-  await notify(audience(item), { type: 'content', title: 'Your post is live', body: `“${item.title}” is now on Instagram.`, href: link(item) });
+  // Also to the WhatsApp group chosen when it was scheduled. A WhatsApp problem never undoes the Instagram post: say so instead.
+  const wa = await sendUploadToWhatsapp(upload, caption);
+  const where = wa.sent ? `Instagram and the WhatsApp group “${upload.whatsappGroup?.name || 'group'}”` : 'Instagram';
+  await notify(audience(item), { type: 'content', title: 'Your post is live', body: `“${item.title}” is now on ${where}.${wa.error ? ` It did not reach WhatsApp: ${wa.error}` : ''}`, href: link(item) });
   return done;
 }
 

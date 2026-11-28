@@ -5,10 +5,12 @@ import Link from "next/link";
 import { CalendarClock, Check, Loader2, Zap } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { Field, Modal, btnGhost, btnPrimary, inputCls } from "@/components/present/ui";
+import { WhatsappGroupPick, type GroupChoice } from "@/components/WhatsappGroupPick";
+import { updatePostUpload } from "@/lib/postUpload";
 import { DEFAULT_POST_TIME, addDays, contentByUpload, createContent, dayKey, fmtWhen, fromParts, scheduleContent, timeKey, tzLabel, updateContent, type ContentItem } from "@/lib/content";
 
 // "Add to calendar" from Upload & post: puts this upload on the content calendar, optionally with a time to post by itself.
-export function ScheduleUploadModal({ upload, caption, onClose }: { upload: { _id: string; title: string; kind: "video" | "image" }; caption: string; onClose: () => void }) {
+export function ScheduleUploadModal({ upload, caption, onClose }: { upload: { _id: string; title: string; kind: "video" | "image"; whatsappGroup?: { id: string; name: string } }; caption: string; onClose: () => void }) {
   const { user } = useAuth();
   const [existing, setExisting] = useState<ContentItem | null | undefined>(undefined); // undefined = still looking
   const [title, setTitle] = useState(upload.title);
@@ -18,6 +20,7 @@ export function ScheduleUploadModal({ upload, caption, onClose }: { upload: { _i
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState<ContentItem | null>(null);
+  const [group, setGroup] = useState<GroupChoice>(upload.whatsappGroup ?? null); // also sent to this WhatsApp group
 
   useEffect(() => {
     contentByUpload(upload._id)
@@ -42,6 +45,8 @@ export function ScheduleUploadModal({ upload, caption, onClose }: { upload: { _i
     setBusy(schedule ? "schedule" : "draft");
     setError("");
     try {
+      // The group is kept with the post, so the scheduler knows where else to send it when the time comes.
+      if ((group?.id ?? "") !== (upload.whatsappGroup?.id ?? "")) await updatePostUpload(upload._id, { whatsappGroup: group });
       const base = { title: title.trim(), caption, campaign, format: upload.kind === "video" ? ("reel" as const) : ("post" as const), platform: "instagram" as const };
       let item = existing ? await updateContent(existing._id, { ...base, scheduledAt: date ? when() : null }) : await createContent({ ...base, upload: upload._id, owners: user ? [user._id] : [], scheduledAt: date ? when() : null });
       if (schedule) item = await scheduleContent(item._id, { scheduledAt: when(), caption });
@@ -62,7 +67,7 @@ export function ScheduleUploadModal({ upload, caption, onClose }: { upload: { _i
             <Check size={24} />
           </span>
           <p className="mt-3 text-base font-semibold text-neutral-900">{done.status === "scheduled" ? "Scheduled" : "Saved to the calendar"}</p>
-          <p className="mt-1 text-sm text-neutral-500">{done.status === "scheduled" && done.scheduledAt ? `It will post to Instagram by itself on ${fmtWhen(done.scheduledAt)}.` : "You can schedule it from the calendar whenever you’re ready."}</p>
+          <p className="mt-1 text-sm text-neutral-500">{done.status === "scheduled" && done.scheduledAt ? `It will post to Instagram${group ? ` and the WhatsApp group “${group.name}”` : ""} by itself on ${fmtWhen(done.scheduledAt)}.` : "You can schedule it from the calendar whenever you’re ready."}</p>
           <div className="mt-5 flex justify-center gap-2">
             <button onClick={onClose} className={btnGhost}>
               Close
@@ -94,6 +99,7 @@ export function ScheduleUploadModal({ upload, caption, onClose }: { upload: { _i
           <Field label="Campaign (optional)">
             <input value={campaign} onChange={(e) => setCampaign(e.target.value)} maxLength={80} placeholder="e.g. Youth Night" className={inputCls} />
           </Field>
+          <WhatsappGroupPick value={group} onChange={setGroup} disabled={!!busy} />
           {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <button onClick={() => go(false)} disabled={!!busy || !title.trim()} className={btnGhost}>

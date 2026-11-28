@@ -55,8 +55,9 @@ export default function CalendarPage() {
   const { data, set, loading, error, reload: reloadContent } = useCached<ContentItem[]>(["content"], listContent);
   const { data: teamData } = useCached<Person[]>(["content-team"], listTeam);
   const { data: campaignData, reload: reloadCampaigns } = useCached<string[]>(["content-campaigns"], listCampaigns);
-  const all = useMemo(() => data ?? [], [data]);
-  const team = teamData ?? [];
+  // (A saved or odd answer that isn't a list must never reach the list code below.)
+  const all = useMemo(() => (Array.isArray(data) ? data : []), [data]);
+  const team = Array.isArray(teamData) ? teamData : [];
 
   const [view, setView] = useState<View>("month");
   const [cursor, setCursor] = useState(() => new Date());
@@ -99,7 +100,7 @@ export default function CalendarPage() {
     return all.filter((i) => (!platform || i.platform === platform) && (!status || i.status === status) && (!owner || i.owners.some((o) => o._id === owner)) && (!campaign || i.campaign === campaign) && (!needle || `${i.title} ${i.caption} ${i.campaign}`.toLowerCase().includes(needle)));
   }, [all, q, platform, status, owner, campaign]);
   const filtering = Boolean(q || platform || status || owner || campaign);
-  const campaigns = useMemo(() => [...new Set([...(campaignData ?? []), ...all.map((i) => i.campaign).filter(Boolean)])].sort((a, b) => a.localeCompare(b)), [campaignData, all]);
+  const campaigns = useMemo(() => [...new Set([...(Array.isArray(campaignData) ? campaignData : []), ...all.map((i) => i.campaign).filter(Boolean)])].sort((a, b) => a.localeCompare(b)), [campaignData, all]);
   const unscheduled = items.filter((i) => !i.scheduledAt && i.status !== "published");
 
   // ---- this week at a glance ----------------------------------------------------------------------------------------

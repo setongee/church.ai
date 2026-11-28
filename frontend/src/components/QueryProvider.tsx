@@ -22,7 +22,7 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
       persistOptions={{
         persister,
         maxAge: CACHE_MAX_AGE,
-        buster: "v1", // bump to throw away every browser's saved cache after a data-shape change
+        buster: "v2", // bump to throw away every browser's saved cache after a data-shape change (v2: a bad answer had been saved as data)
         dehydrateOptions: { shouldDehydrateQuery: (q) => q.state.status === "success" && q.meta?.persist !== false },
       }}
     >

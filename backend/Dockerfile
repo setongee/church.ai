@@ -12,7 +12,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 COPY . .
 
-# One persistent volume mounted at /data holds everything written at runtime (uploads, downloaded Bibles).
+# One persistent volume mounted at /data holds everything written at runtime (uploads, downloaded Bibles, the linked WhatsApp number).
 ENV NODE_ENV=production PORT=8080 DATA_DIR=/data
 EXPOSE 8080
-CMD ["sh", "-c", "mkdir -p $DATA_DIR/uploads $DATA_DIR/bibles && rm -rf uploads data && ln -s $DATA_DIR/uploads uploads && mkdir data && ln -s $DATA_DIR/bibles data/bibles && exec node src/server.js"]
+CMD ["sh", "-c", "mkdir -p $DATA_DIR/uploads $DATA_DIR/bibles $DATA_DIR/whatsapp-auth && rm -rf uploads data .whatsapp-auth && ln -s $DATA_DIR/uploads uploads && ln -s $DATA_DIR/whatsapp-auth .whatsapp-auth && mkdir data && ln -s $DATA_DIR/bibles data/bibles && exec node src/server.js"]

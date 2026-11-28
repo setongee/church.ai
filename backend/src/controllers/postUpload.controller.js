@@ -1,3 +1,4 @@
+import { sendUploadToWhatsapp } from '../services/whatsappPost.service.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -57,6 +58,20 @@ export async function updateUpload(req, res) {
   if (typeof b.notes === 'string') doc.notes = b.notes.slice(0, 1500);
   if (typeof b.tone === 'string') doc.tone = b.tone.slice(0, 40);
   if (typeof b.title === 'string' && b.title.trim()) doc.title = b.title.trim().slice(0, 120);
+  // The WhatsApp group this post also goes to ({ id, name }), or null for none. Choosing a different group re-arms the send.
+  if ('whatsappGroup' in b) {
+    const g = b.whatsappGroup;
+    if (g && /@g\.us$/.test(String(g.id || ''))) {
+      if (doc.whatsappGroup?.id !== g.id) {
+        doc.whatsappSentAt = undefined;
+        doc.whatsappError = '';
+      }
+      doc.whatsappGroup = { id: String(g.id), name: String(g.name || '').slice(0, 100) };
+    } else {
+      doc.whatsappGroup = undefined;
+      doc.whatsappError = '';
+    }
+  }
   await doc.save();
   res.json(shape(doc));
 }
@@ -81,6 +96,7 @@ export async function publishUpload(req, res) {
   const caption = String(req.body?.caption ?? doc.caption ?? '').trim().slice(0, 2200);
   try {
     await publishUploadToInstagram(doc, caption);
+    await sendUploadToWhatsapp(doc, caption); // also to the chosen WhatsApp group (never fails the post)
     // A calendar item built on this upload is now out too.
     await ContentItem.updateMany({ upload: doc._id, status: { $ne: 'published' } }, { status: 'published', publishedAt: doc.instagramPublishedAt, instagramMediaId: doc.instagramMediaId, instagramPermalink: doc.instagramPermalink, error: '' });
     res.json(shape(doc));

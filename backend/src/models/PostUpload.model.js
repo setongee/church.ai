@@ -35,6 +35,10 @@ const postUploadSchema = new mongoose.Schema(
     instagramMediaId: { type: String },
     instagramPermalink: { type: String },
     instagramPublishedAt: { type: Date },
+    // The WhatsApp group this post also goes to (chosen when posting or scheduling), and how that went.
+    whatsappGroup: { type: new mongoose.Schema({ id: String, name: String }, { _id: false }), default: undefined },
+    whatsappSentAt: { type: Date },
+    whatsappError: { type: String, default: '' },
   },
   { timestamps: true }
 );

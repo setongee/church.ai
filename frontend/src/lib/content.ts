@@ -5,13 +5,26 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, { ...init, headers: { "Content-Type": "application/json", ...authHeaders() }, cache: "no-store" });
-  const body = await res.json().catch(() => ({}));
+  const parsed = await res.json().then(
+    (b: unknown) => ({ ok: true as const, b }),
+    () => ({ ok: false as const, b: null as unknown }),
+  );
+  const body = (parsed.ok ? parsed.b : {}) as { error?: string };
   if (!res.ok) {
     if (res.status === 401) handleUnauthorized();
     throw new Error(body?.error || `Request failed (${res.status})`);
   }
+  // A "successful" answer that isn't JSON (a proxy's page while the server restarts, say) must never be taken as data: it
+  // would be cached as if it were real and break the page on every later visit.
+  if (!parsed.ok) throw new Error("The server sent an unexpected answer. Refresh in a moment.");
   if ((init?.method ?? "GET") !== "GET") afterMutation();
   return body as T;
+}
+// A list endpoint: anything that isn't a list is an error, not data.
+async function list<T>(path: string): Promise<T[]> {
+  const b = await req<unknown>(path);
+  if (!Array.isArray(b)) throw new Error("The server sent an unexpected answer. Refresh in a moment.");
+  return b as T[];
 }
 const post = <T>(path: string, body?: unknown) => req<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
@@ -86,7 +99,7 @@ export type ContentInput = Partial<{
   task: string | null;
 }>;
 
-export const listContent = () => req<ContentItem[]>("/api/content");
+export const listContent = () => list<ContentItem>("/api/content");
 export const getContent = (id: string) => req<ContentItem>(`/api/content/${id}`);
 export const createContent = (input: ContentInput) => post<ContentItem>("/api/content", input);
 export const updateContent = (id: string, patch: ContentInput) => req<ContentItem>(`/api/content/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
@@ -96,7 +109,7 @@ export const unscheduleContent = (id: string) => post<ContentItem>(`/api/content
 export const publishContentNow = (id: string, caption?: string) => post<ContentItem>(`/api/content/${id}/publish-now`, { caption });
 export const linkContentTask = (id: string, taskId: string) => post<ContentItem>(`/api/content/${id}/task`, { taskId });
 export const unlinkContentTask = (id: string) => req<ContentItem>(`/api/content/${id}/task`, { method: "DELETE" });
-export const listCampaigns = () => req<string[]>("/api/content/campaigns");
+export const listCampaigns = () => list<string>("/api/content/campaigns");
 
 // Campaigns as things you manage: a name, what it is for, optional dates, and how many posts are in it.
 export interface CampaignInfo {
@@ -118,7 +131,7 @@ export interface CampaignInput {
   endDate?: string;
   archived?: boolean;
 }
-export const listCampaignsFull = () => req<CampaignInfo[]>("/api/content/campaigns/full");
+export const listCampaignsFull = () => list<CampaignInfo>("/api/content/campaigns/full");
 export const createCampaign = (input: CampaignInput) => post<CampaignInfo>("/api/content/campaigns", input);
 export const updateCampaign = (id: string, input: CampaignInput) => req<{ ok: boolean; name: string }>(`/api/content/campaigns/${id}`, { method: "PATCH", body: JSON.stringify(input) });
 // Its posts stay (without a campaign), unless `withPosts` also deletes the ones that haven't been posted.

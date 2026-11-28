@@ -58,6 +58,7 @@ const NAV: Entry[] = [
       { href: "/analytics", label: "Analytics", hint: "Numbers across the platform" },
       { href: "/activity", label: "Activity", hint: "Who did what, live" },
       { href: "/review", label: "Review", hint: "Work sent for approval" },
+      { href: "/church-bot", label: "Church bot", hint: "WhatsApp assistant, events and birthdays" },
     ],
   },
 ];
