@@ -100,22 +100,24 @@ export async function updateSettings(req, res) {
 
 // ---- services and events -------------------------------------------------------------------------------------------------------
 
+// Events saved before services could repeat have none of the newer fields, so every one is read with a fallback.
 function shapeEvent(e) {
-  const next = nextOccurrence(e, localDay());
-  const o = { item: e, weekly: e.repeat === 'weekly', day: next };
+  const item = { ...e, repeat: e.repeat || 'none', attending: e.attending || [] };
+  const next = nextOccurrence(item, localDay());
+  const o = { item, weekly: item.repeat === 'weekly', day: next };
   return {
     id: String(e._id),
     title: e.title,
-    kind: e.kind,
-    repeat: e.repeat,
+    kind: e.kind || 'event',
+    repeat: item.repeat,
     date: dayOf(e.date),
     endsOn: e.endsOn ? dayOf(e.endsOn) : '',
     nextDay: next || '',
-    time: e.time,
-    location: e.location,
-    description: e.description,
-    groupIds: e.groupIds,
-    remindAt: e.remindAt.map((s) => ({ daysBefore: s.daysBefore, hour: s.hour })),
+    time: e.time || '',
+    location: e.location || '',
+    description: e.description || '',
+    groupIds: e.groupIds || [],
+    remindAt: (e.remindAt || []).map((s) => ({ daysBefore: s.daysBefore, hour: s.hour })),
     attending: next ? going(o).map((p) => p.name || 'Someone') : [],
   };
 }
