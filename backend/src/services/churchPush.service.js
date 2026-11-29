@@ -16,10 +16,10 @@ const bad = (message, status = 400) => Object.assign(new Error(message), { statu
 
 export const kindOf = (mimetype = '') => (mimetype.startsWith('image/') ? 'image' : mimetype.startsWith('video/') ? 'video' : mimetype.startsWith('audio/') ? 'audio' : 'document');
 
-// Works out who is tagged. 'all' tags every member without cluttering the message (everyone is notified); 'numbers' tags the
-// chosen people and writes their @ at the front. A number that isn't in the group stops the send, so a typo is never silent.
+// Works out who is tagged. 'all' writes "@all" at the front and tags every member behind the scenes, so everyone is notified
+// without a long list of names; 'numbers' tags the chosen people and writes their @ at the front. A number that isn't in the group stops the send, so a typo is never silent.
 async function resolveTags(groupId, target, numbers) {
-  if (target === 'all') return { mentions: (await io.members(groupId)).map((m) => m.jid), lead: '' };
+  if (target === 'all') return { mentions: (await io.members(groupId)).map((m) => m.jid), lead: '@all ' };
   if (target !== 'numbers') return { mentions: [], lead: '' };
   const wanted = [...new Set(numbers.map(memberDigits).filter(Boolean))];
   if (!wanted.length) throw bad('Choose at least one number to tag.');

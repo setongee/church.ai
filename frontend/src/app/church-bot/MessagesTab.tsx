@@ -114,7 +114,7 @@ export function MessagesTab({ ctx }: { ctx: SettingsCtx }) {
               </button>
             ))}
           </div>
-          {target === "all" && <p className="mt-1.5 text-xs text-neutral-500">Everyone in the group is notified. Their @ names aren’t listed in the message.</p>}
+          {target === "all" && <p className="mt-1.5 text-xs text-neutral-500">The message starts with “@all” and everyone in the group is notified.</p>}
           {target === "numbers" && (
             <div className="mt-2">
               {!groupId ? (
