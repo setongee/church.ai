@@ -101,7 +101,8 @@ export async function updateSettings(req, res) {
 // ---- services and events -------------------------------------------------------------------------------------------------------
 
 // Events saved before services could repeat have none of the newer fields, so every one is read with a fallback.
-function shapeEvent(e) {
+function shapeEvent(doc) {
+  const e = typeof doc.toObject === 'function' ? doc.toObject() : doc; // create/update hand us a document, the list plain records
   const item = { ...e, repeat: e.repeat || 'none', attending: e.attending || [] };
   const next = nextOccurrence(item, localDay());
   const o = { item, weekly: item.repeat === 'weekly', day: next };
