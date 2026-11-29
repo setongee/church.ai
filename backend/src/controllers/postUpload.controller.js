@@ -58,19 +58,19 @@ export async function updateUpload(req, res) {
   if (typeof b.notes === 'string') doc.notes = b.notes.slice(0, 1500);
   if (typeof b.tone === 'string') doc.tone = b.tone.slice(0, 40);
   if (typeof b.title === 'string' && b.title.trim()) doc.title = b.title.trim().slice(0, 120);
-  // The WhatsApp group this post also goes to ({ id, name }), or null for none. Choosing a different group re-arms the send.
-  if ('whatsappGroup' in b) {
-    const g = b.whatsappGroup;
-    if (g && /@g\.us$/.test(String(g.id || ''))) {
-      if (doc.whatsappGroup?.id !== g.id) {
-        doc.whatsappSentAt = undefined;
-        doc.whatsappError = '';
-      }
-      doc.whatsappGroup = { id: String(g.id), name: String(g.name || '').slice(0, 100) };
-    } else {
-      doc.whatsappGroup = undefined;
-      doc.whatsappError = '';
-    }
+  // The WhatsApp groups this post also goes to ([{ id, name }], none = empty). `whatsappGroup` (one group, or null) is the older form.
+  // A group that is dropped is forgotten; one that was added later is sent to when the post goes out.
+  if ('whatsappGroups' in b || 'whatsappGroup' in b) {
+    const raw = 'whatsappGroups' in b ? (Array.isArray(b.whatsappGroups) ? b.whatsappGroups : []) : b.whatsappGroup ? [b.whatsappGroup] : [];
+    const seen = new Set();
+    const list = raw.filter((g) => /@g\.us$/.test(String(g?.id || '')) && !seen.has(g.id) && seen.add(g.id)).slice(0, 10).map((g) => ({ id: String(g.id), name: String(g.name || '').slice(0, 100) }));
+    const reachedBefore = new Set(doc.whatsappSentTo || []);
+    if (!doc.whatsappGroups?.length && doc.whatsappGroup?.id && doc.whatsappSentAt) reachedBefore.add(doc.whatsappGroup.id);
+    doc.whatsappGroups = list;
+    doc.whatsappGroup = undefined;
+    doc.whatsappSentTo = list.map((g) => g.id).filter((id) => reachedBefore.has(id));
+    doc.whatsappError = '';
+    if (!doc.whatsappSentTo.length) doc.whatsappSentAt = undefined;
   }
   await doc.save();
   res.json(shape(doc));

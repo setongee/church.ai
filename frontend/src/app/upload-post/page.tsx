@@ -6,11 +6,11 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CalendarPlus, Check, Clapperboard, Images, Copy, ExternalLink, ImageIcon, Loader2, RefreshCw, Send, Trash2, UploadCloud } from "lucide-react";
 import { addCarouselMedia, assetUrl, createCarouselPost, generateCarouselPostCaption, updateCarouselPost } from "@/lib/api";
 import { MusicPicker } from "@/components/MusicPicker";
-import { createPostUpload, deletePostUpload, getPostUpload, listPostUploads, publishPostUpload, rewriteCaptions, setPostMusic, updatePostUpload, type PostUpload } from "@/lib/postUpload";
+import { createPostUpload, deletePostUpload, getPostUpload, listPostUploads, publishPostUpload, rewriteCaptions, setPostMusic, updatePostUpload, uploadGroups, type PostUpload } from "@/lib/postUpload";
 import { useCached } from "@/lib/queries";
 import { Modal } from "@/components/present/ui";
 import WhatsappSend from "@/components/WhatsappSend";
-import { WhatsappGroupPick, type GroupChoice } from "@/components/WhatsappGroupPick";
+import { WhatsappGroupPick, sameGroups, type GroupChoice } from "@/components/WhatsappGroupPick";
 import { ScheduleUploadModal } from "@/components/calendar/ScheduleUploadModal";
 
 const TONES = ["Inspiring", "Warm", "Bold", "Playful", "Reflective"];
@@ -208,7 +208,7 @@ function Editor({ id }: { id: string }) {
   const [tone, setTone] = useState("");
   const [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const [group, setGroup] = useState<GroupChoice>(null); // also sent to this WhatsApp group
+  const [groups, setGroups] = useState<GroupChoice[]>([]); // also sent to these WhatsApp groups
   const [scheduling, setScheduling] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showText, setShowText] = useState(false);
@@ -220,7 +220,7 @@ function Editor({ id }: { id: string }) {
     if (d.status === "ready" && !seeded.current) {
       seeded.current = true;
       setCaption(d.caption);
-      setGroup(d.whatsappGroup ?? null);
+      setGroups(uploadGroups(d));
       setNotes(d.notes);
       setTone(d.tone);
     }
@@ -276,8 +276,8 @@ function Editor({ id }: { id: string }) {
     setBusy("publish");
     setError("");
     try {
-      // The chosen WhatsApp group (if any) is saved with the post; the server sends to it right after Instagram.
-      if ((group?.id ?? "") !== (doc?.whatsappGroup?.id ?? "")) await updatePostUpload(id, { whatsappGroup: group });
+      // The chosen WhatsApp groups (if any) are saved with the post; the server sends to them right after Instagram.
+      if (!sameGroups(groups, doc ? uploadGroups(doc) : [])) await updatePostUpload(id, { whatsappGroups: groups });
       const d = await publishPostUpload(id, caption);
       setDoc(d);
       setConfirm(false);
@@ -475,7 +475,7 @@ function Editor({ id }: { id: string }) {
 
       {scheduling && <ScheduleUploadModal upload={doc} caption={caption} onClose={() => setScheduling(false)} />}
       {confirm && (
-        <Modal title={group ? "Post to Instagram and WhatsApp?" : "Post to Instagram?"} onClose={() => busy !== "publish" && setConfirm(false)} wide>
+        <Modal title={groups.length ? "Post to Instagram and WhatsApp?" : "Post to Instagram?"} onClose={() => busy !== "publish" && setConfirm(false)} wide>
           <div className="grid gap-5 sm:grid-cols-[10rem_1fr]">
             <span className="block aspect-[9/16] max-h-64 overflow-hidden rounded-xl bg-neutral-100">
               {doc.posterUrl && (
@@ -488,7 +488,7 @@ function Editor({ id }: { id: string }) {
                 This goes live on your <b className="text-neutral-900">real Instagram account</b> right now{doc.kind === "video" || doc.musicUrl ? ", as a Reel" : ""}. Posting a video can take a minute or two.
               </p>
               <p className="mt-3 max-h-48 overflow-y-auto whitespace-pre-line rounded-xl bg-neutral-50 p-3 text-[13px] leading-relaxed text-neutral-800">{caption}</p>
-              <div className="mt-3"><WhatsappGroupPick value={group} onChange={setGroup} disabled={busy === "publish"} /></div>
+              <div className="mt-3"><WhatsappGroupPick value={groups} onChange={setGroups} disabled={busy === "publish"} /></div>
               {error && <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
               <div className="mt-4 flex justify-end gap-2">
                 <button onClick={() => setConfirm(false)} disabled={busy === "publish"} className="rounded-xl border border-neutral-200 px-4 py-2.5 text-sm font-medium text-neutral-700 hover:bg-neutral-50">

@@ -65,7 +65,7 @@ async function postClaimed(item) {
   const done = await ContentItem.findByIdAndUpdate(item._id, { status: 'published', publishedAt: upload.instagramPublishedAt || new Date(), instagramMediaId: upload.instagramMediaId, instagramPermalink: upload.instagramPermalink || '', error: '', publishStartedAt: null }, { new: true });
   // Also to the WhatsApp group chosen when it was scheduled. A WhatsApp problem never undoes the Instagram post: say so instead.
   const wa = await sendUploadToWhatsapp(upload, caption);
-  const where = wa.sent ? `Instagram and the WhatsApp group “${upload.whatsappGroup?.name || 'group'}”` : 'Instagram';
+  const where = wa.sent?.length ? `Instagram and WhatsApp (${wa.sent.join(', ')})` : 'Instagram';
   await notify(audience(item), { type: 'content', title: 'Your post is live', body: `“${item.title}” is now on ${where}.${wa.error ? ` It did not reach WhatsApp: ${wa.error}` : ''}`, href: link(item) });
   return done;
 }

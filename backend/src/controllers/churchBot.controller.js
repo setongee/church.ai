@@ -1,12 +1,21 @@
+import fs from 'fs';
 import mongoose from 'mongoose';
-import { getBotConfig } from '../models/ChurchBot.model.js';
+import { findGroup, getBotConfig } from '../models/ChurchBot.model.js';
+import { BotMessage } from '../models/BotMessage.model.js';
 import { ChurchEvent } from '../models/ChurchEvent.model.js';
 import { ChurchMember } from '../models/ChurchMember.model.js';
+import { InvitePlan, InviteSms } from '../models/Invite.model.js';
 import { respond } from '../services/churchBot.service.js';
+import { io } from '../services/churchIo.js';
+import { cancelPlan, memberDigits } from '../services/churchInvite.service.js';
+import { cancelMessage, kindOf, pushNow } from '../services/churchPush.service.js';
+import { going, nextOccurrence } from '../services/churchSchedule.js';
+import { dayOf, localDay } from '../services/churchTime.js';
 
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
-const hour = (v, fallback, max = 23) => (Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= max ? Number(v) : fallback);
+const hour = (v, fallback, max = 23) => (Number.isInteger(Number(v)) && v !== '' && v !== null && Number(v) >= 0 && Number(v) <= max ? Number(v) : fallback);
+const flag = (v, fallback) => (v === undefined ? fallback : Boolean(v));
 const id = (req) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw bad('Not found.', 404);
   return req.params.id;
@@ -14,16 +23,57 @@ const id = (req) => {
 // Dates are stored as noon UTC of the day, the same as services, so they never slip a day across time zones.
 const day = (v) => {
   const d = new Date(`${String(v ?? '').slice(0, 10)}T12:00:00Z`);
-  if (Number.isNaN(d.getTime())) throw bad('Pick a date for the event.');
+  if (Number.isNaN(d.getTime())) throw bad('Pick a date.');
   return d;
 };
 
 // ---- settings ----------------------------------------------------------------------------------------------------------------
 
-const shapeConfig = (c) => ({ enabled: c.enabled, churchName: c.churchName, groups: c.groups.map((g) => ({ id: g.id, name: g.name })), about: c.about, reminders: c.reminders, birthdays: c.birthdays });
+const shapeGroup = (g) => ({
+  id: g.id,
+  name: g.name,
+  enabled: g.enabled,
+  style: g.style,
+  about: g.about,
+  reminders: { enabled: g.reminders.enabled, hour: g.reminders.hour, sameDayHour: g.reminders.sameDayHour, dayBefore: g.reminders.dayBefore, sameDay: g.reminders.sameDay, image: g.reminders.image, note: g.reminders.note },
+  birthdays: { enabled: g.birthdays.enabled, hour: g.birthdays.hour, poster: g.birthdays.poster },
+});
+
+const shapeConfig = (c) => ({
+  enabled: c.enabled,
+  churchName: c.churchName,
+  about: c.about,
+  groups: c.groups.map(shapeGroup),
+  sms: { firstHour: c.sms.firstHour, dayBeforeHour: c.sms.dayBeforeHour, sameDayHour: c.sms.sameDayHour },
+});
 
 export async function getSettings(req, res) {
   res.json(shapeConfig(await getBotConfig()));
+}
+
+// One group's settings from the request, over what it had before (a field left out keeps its value).
+function groupFrom(g, old) {
+  const r = g.reminders ?? {};
+  const b = g.birthdays ?? {};
+  const or = old?.reminders ?? {};
+  const ob = old?.birthdays ?? {};
+  return {
+    id: g.id,
+    name: g.name === undefined ? old?.name ?? '' : str(g.name, 100),
+    enabled: flag(g.enabled, old?.enabled ?? true),
+    style: g.style === undefined ? old?.style ?? '' : str(g.style, 800),
+    about: g.about === undefined ? old?.about ?? '' : str(g.about, 3000),
+    reminders: {
+      enabled: flag(r.enabled, or.enabled ?? false),
+      hour: hour(r.hour, or.hour ?? 18),
+      sameDayHour: hour(r.sameDayHour, or.sameDayHour ?? 7, 19),
+      dayBefore: flag(r.dayBefore, or.dayBefore ?? true),
+      sameDay: flag(r.sameDay, or.sameDay ?? true),
+      image: flag(r.image, or.image ?? true),
+      note: r.note === undefined ? or.note ?? '' : str(r.note, 300),
+    },
+    birthdays: { enabled: flag(b.enabled, ob.enabled ?? false), hour: hour(b.hour, ob.hour ?? 8), poster: flag(b.poster, ob.poster ?? true) },
+  };
 }
 
 export async function updateSettings(req, res) {
@@ -34,52 +84,71 @@ export async function updateSettings(req, res) {
   if (b.about !== undefined) c.about = str(b.about, 6000);
   if (Array.isArray(b.groups)) {
     const seen = new Set();
-    c.groups = b.groups.filter((g) => /@g\.us$/.test(g?.id || '') && !seen.has(g.id) && seen.add(g.id)).slice(0, 30).map((g) => ({ id: g.id, name: str(g.name, 100) }));
+    c.groups = b.groups
+      .filter((g) => /@g\.us$/.test(g?.id || '') && !seen.has(g.id) && seen.add(g.id))
+      .slice(0, 30)
+      .map((g) => groupFrom(g, findGroup(c, g.id)));
   }
-  if (b.reminders) {
-    const r = b.reminders;
-    Object.assign(c.reminders, {
-      enabled: r.enabled === undefined ? c.reminders.enabled : Boolean(r.enabled),
-      groupId: r.groupId === undefined ? c.reminders.groupId : /@g\.us$/.test(r.groupId || '') ? r.groupId : '',
-      hour: hour(r.hour, c.reminders.hour),
-      sameDayHour: hour(r.sameDayHour, c.reminders.sameDayHour, 19),
-      dayBefore: r.dayBefore === undefined ? c.reminders.dayBefore : Boolean(r.dayBefore),
-      sameDay: r.sameDay === undefined ? c.reminders.sameDay : Boolean(r.sameDay),
-    });
-  }
-  if (b.birthdays) {
-    const r = b.birthdays;
-    Object.assign(c.birthdays, {
-      enabled: r.enabled === undefined ? c.birthdays.enabled : Boolean(r.enabled),
-      groupId: r.groupId === undefined ? c.birthdays.groupId : /@g\.us$/.test(r.groupId || '') ? r.groupId : '',
-      hour: hour(r.hour, c.birthdays.hour),
-      poster: r.poster === undefined ? c.birthdays.poster : Boolean(r.poster),
-    });
+  if (b.sms) {
+    c.sms.firstHour = hour(b.sms.firstHour, c.sms.firstHour, 20);
+    c.sms.dayBeforeHour = hour(b.sms.dayBeforeHour, c.sms.dayBeforeHour, 20);
+    c.sms.sameDayHour = hour(b.sms.sameDayHour, c.sms.sameDayHour, 19);
   }
   await c.save();
   res.json(shapeConfig(c));
 }
 
-// ---- events ------------------------------------------------------------------------------------------------------------------
+// ---- services and events -------------------------------------------------------------------------------------------------------
 
-const shapeEvent = (e) => ({ id: String(e._id), title: e.title, date: new Date(e.date).toISOString().slice(0, 10), time: e.time, location: e.location, description: e.description, attending: e.attending.map((p) => p.name || 'Someone') });
+function shapeEvent(e) {
+  const next = nextOccurrence(e, localDay());
+  const o = { item: e, weekly: e.repeat === 'weekly', day: next };
+  return {
+    id: String(e._id),
+    title: e.title,
+    kind: e.kind,
+    repeat: e.repeat,
+    date: dayOf(e.date),
+    endsOn: e.endsOn ? dayOf(e.endsOn) : '',
+    nextDay: next || '',
+    time: e.time,
+    location: e.location,
+    description: e.description,
+    groupIds: e.groupIds,
+    remindAt: e.remindAt.map((s) => ({ daysBefore: s.daysBefore, hour: s.hour })),
+    attending: next ? going(o).map((p) => p.name || 'Someone') : [],
+  };
+}
 
 export async function listEvents(req, res) {
-  // Everything from the last two weeks onwards: past events fall away on their own.
+  // Repeating ones until they end; one-offs from the last two weeks onwards: past events fall away on their own.
   const since = new Date(Date.now() - 14 * 86400000);
-  res.json((await ChurchEvent.find({ date: { $gte: since } }).sort({ date: 1 }).lean()).map(shapeEvent));
+  const items = await ChurchEvent.find({ $or: [{ repeat: 'weekly', $or: [{ endsOn: null }, { endsOn: { $gte: since } }] }, { date: { $gte: since } }] }).lean();
+  res.json(items.map(shapeEvent).sort((a, b) => (a.nextDay || a.date).localeCompare(b.nextDay || b.date) || a.title.localeCompare(b.title)));
 }
 
 function eventFields(b, creating) {
   const out = {};
   if (creating || b.title !== undefined) {
     out.title = str(b.title, 120);
-    if (!out.title) throw bad('Give the event a name.');
+    if (!out.title) throw bad('Give it a name.');
   }
   if (creating || b.date !== undefined) out.date = day(b.date);
+  if (b.kind !== undefined) out.kind = b.kind === 'service' ? 'service' : 'event';
+  if (b.repeat !== undefined) out.repeat = b.repeat === 'weekly' ? 'weekly' : 'none';
+  if (b.endsOn !== undefined) out.endsOn = b.endsOn ? day(b.endsOn) : null;
   if (b.time !== undefined) out.time = str(b.time, 60);
   if (b.location !== undefined) out.location = str(b.location, 160);
   if (b.description !== undefined) out.description = str(b.description, 1500);
+  if (b.groupIds !== undefined) out.groupIds = [...new Set((Array.isArray(b.groupIds) ? b.groupIds : []).filter((g) => /@g\.us$/.test(g || '')))].slice(0, 30);
+  if (b.remindAt !== undefined) {
+    const seen = new Set();
+    out.remindAt = (Array.isArray(b.remindAt) ? b.remindAt : [])
+      .map((s) => ({ daysBefore: Number(s?.daysBefore), hour: Number(s?.hour) }))
+      .filter((s) => Number.isInteger(s.daysBefore) && s.daysBefore >= 0 && s.daysBefore <= 30 && Number.isInteger(s.hour) && s.hour >= 0 && s.hour <= 23)
+      .filter((s) => !seen.has(`${s.daysBefore}:${s.hour}`) && seen.add(`${s.daysBefore}:${s.hour}`))
+      .slice(0, 6);
+  }
   return out;
 }
 
@@ -143,10 +212,149 @@ export async function deleteMember(req, res) {
   res.json({ ok: true });
 }
 
-// "Try it": what the bot would say to this message, without posting or saving anything.
+// "Try it": what the bot would say to this message in a group, without posting or saving anything.
 export async function ask(req, res) {
   const text = str(req.body?.text, 500);
   if (!text) throw bad('Type a message first.');
-  const r = await respond({ text, senderName: str(req.body?.name, 60) || req.user?.name || 'Member', dry: true });
-  res.json({ reply: r.reply, action: r.action, birthday: r.birthday ?? null, image: r.image ? `data:image/png;base64,${r.image.toString('base64')}` : null });
+  const config = await getBotConfig();
+  const group = req.body?.groupId ? findGroup(config, req.body.groupId) : null;
+  const r = await respond({ text, senderName: str(req.body?.name, 60) || req.user?.name || 'Member', group, dry: true });
+  const reply = r.action === 'invite' ? `${r.reply}\n\n(In the group I would now ask about names for ${r.contacts.length} number${r.contacts.length === 1 ? '' : 's'}, then schedule texts for ${r.event.title}.)` : r.reply;
+  res.json({ reply, action: r.action, birthday: r.birthday ?? null, image: r.image ? `data:image/png;base64,${r.image.toString('base64')}` : null });
+}
+
+// ---- who is in a group ---------------------------------------------------------------------------------------------------------
+
+export async function groupMembers(req, res) {
+  const members = await io.members(req.params.groupId);
+  const withNumber = members.filter((m) => m.phone);
+  const known = await ChurchMember.find({ key: { $in: withNumber.map((m) => m.phone) } }).select('key name').lean();
+  const names = new Map(known.map((k) => [k.key, k.name]));
+  res.json({
+    total: members.length,
+    hidden: members.length - withNumber.length, // members whose number WhatsApp doesn't show: they can still be tagged with "everyone"
+    members: withNumber.map((m) => ({ phone: m.phone, name: names.get(m.phone) || '', admin: m.admin })).sort((a, b) => (a.name || '~').localeCompare(b.name || '~') || a.phone.localeCompare(b.phone)),
+  });
+}
+
+// ---- pushing messages to a group -----------------------------------------------------------------------------------------------
+
+const shapeMessage = (m) => ({
+  id: String(m._id),
+  groupId: m.groupId,
+  groupName: m.groupName,
+  text: m.text,
+  files: m.files.map((f) => f.name),
+  target: m.target,
+  numbers: m.numbers,
+  sendAt: m.sendAt,
+  repeat: m.repeat,
+  status: m.status,
+  sentAt: m.sentAt,
+  error: m.error,
+});
+
+export async function listMessages(req, res) {
+  const docs = await BotMessage.find({ status: { $ne: 'cancelled' } }).sort({ sendAt: -1 }).limit(40).lean();
+  // Waiting ones first, soonest first; then what has been sent, newest first.
+  const waiting = docs.filter((d) => d.status === 'scheduled' || d.status === 'sending').sort((a, b) => a.sendAt - b.sendAt);
+  res.json([...waiting, ...docs.filter((d) => !waiting.includes(d))].map(shapeMessage));
+}
+
+const dropFiles = (files) => files.forEach((f) => fs.promises.rm(f.path, { force: true }).catch(() => {}));
+
+export async function pushMessage(req, res) {
+  const b = req.body ?? {};
+  const files = (req.files ?? []).map((f) => ({ path: f.path, name: f.originalname, mimetype: f.mimetype, kind: kindOf(f.mimetype) }));
+  try {
+    const groupId = str(b.groupId, 100);
+    if (!/@g\.us$/.test(groupId)) throw bad('Pick a WhatsApp group first.');
+    const text = str(b.text, 4000);
+    if (!text && !files.length) throw bad('Write a message or attach a file.');
+    const target = ['all', 'numbers'].includes(b.target) ? b.target : 'none';
+    let numbers = [];
+    if (target === 'numbers') {
+      try {
+        numbers = Array.isArray(b.numbers) ? b.numbers : JSON.parse(b.numbers);
+      } catch {
+        numbers = String(b.numbers ?? '').split(/[,\s]+/);
+      }
+      numbers = [...new Set(numbers.map(memberDigits).filter(Boolean))];
+      if (!numbers.length) throw bad('Choose at least one number to tag.');
+    }
+    const sendAt = b.sendAt ? new Date(b.sendAt) : null;
+    if (sendAt && Number.isNaN(sendAt.getTime())) throw bad('That time isn’t valid.');
+    const later = Boolean(sendAt && sendAt.getTime() > Date.now() + 30_000);
+    const config = await getBotConfig();
+    const doc = await BotMessage.create({
+      groupId,
+      groupName: str(b.groupName, 100) || findGroup(config, groupId)?.name || '',
+      text,
+      files,
+      target,
+      numbers,
+      sendAt: later ? sendAt : new Date(),
+      repeat: later && b.repeat === 'weekly' ? 'weekly' : 'none',
+      status: later ? 'scheduled' : 'sending',
+      createdBy: req.user?._id,
+    });
+    if (later) return res.status(201).json(shapeMessage(doc));
+    try {
+      await pushNow({ groupId, text, files, target, numbers });
+      doc.status = 'sent';
+      doc.sentAt = new Date();
+      doc.files = [];
+      await doc.save();
+      dropFiles(files);
+      res.json(shapeMessage(doc));
+    } catch (err) {
+      doc.status = 'failed';
+      doc.error = String(err.message).slice(0, 300);
+      doc.files = [];
+      await doc.save();
+      dropFiles(files);
+      throw err;
+    }
+  } catch (err) {
+    if (!err.status || err.status === 400) dropFiles(files); // nothing was kept: don't leave the uploads behind
+    throw err;
+  }
+}
+
+export async function removeMessage(req, res) {
+  const doc = await BotMessage.findById(id(req));
+  if (!doc) throw bad('Not found.', 404);
+  if (doc.status === 'sending') throw bad('It’s being sent right now.', 409);
+  if (doc.status === 'scheduled' || doc.status === 'failed') await cancelMessage(doc._id);
+  else await BotMessage.deleteOne({ _id: doc._id });
+  res.json({ ok: true });
+}
+
+// ---- invitations the bot is texting --------------------------------------------------------------------------------------------
+
+export async function listInvites(req, res) {
+  const plans = await InvitePlan.find({ state: { $in: ['asking', 'scheduled'] } }).sort({ createdAt: -1 }).limit(30).lean();
+  const rows = await InviteSms.aggregate([{ $match: { plan: { $in: plans.map((p) => p._id) } } }, { $group: { _id: { plan: '$plan', status: '$status' }, n: { $sum: 1 }, next: { $min: '$sendAt' } } }]);
+  res.json(
+    plans.map((p) => {
+      const mine = rows.filter((r) => String(r._id.plan) === String(p._id));
+      const count = (s) => mine.find((r) => r._id.status === s)?.n ?? 0;
+      return {
+        id: String(p._id),
+        title: p.title,
+        when: p.when,
+        requester: p.requesterName,
+        state: p.state,
+        contacts: p.contacts.map((c) => ({ phone: c.phone, name: c.name })),
+        sms: { pending: count('pending'), sent: count('sent'), failed: count('failed'), cancelled: count('cancelled') },
+        next: mine.find((r) => r._id.status === 'pending')?.next ?? null,
+        createdAt: p.createdAt,
+      };
+    })
+  );
+}
+
+export async function cancelInvite(req, res) {
+  if (!(await cancelPlan(id(req)))) throw bad('Not found.', 404);
+  res.json({ ok: true });
 }

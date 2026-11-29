@@ -45,7 +45,9 @@ export interface PostUpload {
   instagramMediaId?: string;
   instagramPermalink?: string;
   instagramPublishedAt?: string;
-  whatsappGroup?: { id: string; name: string };
+  whatsappGroup?: { id: string; name: string }; // older posts: the one group
+  whatsappGroups?: { id: string; name: string }[];
+  whatsappSentTo?: string[];
   whatsappSentAt?: string;
   whatsappError?: string;
   createdAt: string;
@@ -53,7 +55,7 @@ export interface PostUpload {
 
 export const listPostUploads = () => req<PostUpload[]>("");
 export const getPostUpload = (id: string) => req<PostUpload>(`/${id}`);
-export const updatePostUpload = (id: string, patch: Partial<Pick<PostUpload, "caption" | "notes" | "tone" | "title">> & { whatsappGroup?: { id: string; name: string } | null }) => req<PostUpload>(`/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+export const updatePostUpload = (id: string, patch: Partial<Pick<PostUpload, "caption" | "notes" | "tone" | "title">> & { whatsappGroups?: { id: string; name: string }[] }) => req<PostUpload>(`/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
 export const rewriteCaptions = (id: string, input: { notes?: string; tone?: string }) => req<PostUpload>(`/${id}/captions`, { method: "POST", body: JSON.stringify(input) });
 export const publishPostUpload = (id: string, caption: string) => req<PostUpload>(`/${id}/publish`, { method: "POST", body: JSON.stringify({ caption }) });
 export const setPostMusic = (id: string, input: { trackId: string; level?: number }) => req<PostUpload>(`/${id}/music`, { method: "POST", body: JSON.stringify(input) });
@@ -85,3 +87,6 @@ export function createPostUpload(file: File, extra: { notes?: string; tone?: str
     xhr.send(form);
   });
 }
+
+// The WhatsApp groups a post goes to (older posts have a single group).
+export const uploadGroups = (u: Pick<PostUpload, "whatsappGroup" | "whatsappGroups">) => (u.whatsappGroups?.length ? u.whatsappGroups : u.whatsappGroup ? [u.whatsappGroup] : []);

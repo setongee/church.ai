@@ -53,6 +53,7 @@ export interface LinkedUpload {
   caption: string;
   posted: boolean;
   durationSec: number;
+  whatsappGroups?: { id: string; name: string }[];
 }
 export interface ContentItem {
   _id: string;

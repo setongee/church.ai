@@ -29,6 +29,8 @@ import { liveNow } from "./controllers/live.controller.js";
 import whatsappRoutes from "./routes/whatsapp.routes.js";
 import churchBotRoutes from "./routes/churchBot.routes.js";
 import { startChurchBot } from "./services/churchBot.service.js";
+import { runInviteSms } from "./services/churchInvite.service.js";
+import { runBotMessages } from "./services/churchPush.service.js";
 import { hasSavedSession, start as startWhatsapp } from "./services/whatsapp.service.js";
 import { seedRoles } from "./models/Role.model.js";
 import { dashboard } from "./controllers/dashboard.controller.js";
@@ -225,7 +227,7 @@ async function start() {
   startContentScheduler();
   startReminders();
   startCallScheduler();
-  startChurchBot();
+  startChurchBot([runInviteSms, runBotMessages]);
   await endLegacySessions();
   await seedRoles();
   httpServer.listen(env.port, () => {

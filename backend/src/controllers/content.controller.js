@@ -1,3 +1,4 @@
+import { groupsOf } from '../services/whatsappPost.service.js';
 import mongoose from 'mongoose';
 import { ContentItem } from '../models/ContentItem.model.js';
 import { PostUpload } from '../models/PostUpload.model.js';
@@ -27,7 +28,7 @@ export function requireContentWriter(req, res, next) {
 
 const POPULATE = [
   { path: 'owners', select: 'name' },
-  { path: 'upload', select: 'title kind posterUrl mediaUrl status caption instagramMediaId durationSec' },
+  { path: 'upload', select: 'title kind posterUrl mediaUrl status caption instagramMediaId durationSec whatsappGroups whatsappGroup' },
   { path: 'task', select: 'title status assignees sprint', populate: { path: 'assignees', select: 'name' } },
 ];
 const load = (q) => q.populate(POPULATE);
@@ -48,7 +49,7 @@ function shape(d) {
     notes: o.notes,
     owners: (o.owners || []).map(person).filter(Boolean),
     task: o.task && o.task._id ? { _id: String(o.task._id), title: o.task.title, status: o.task.status, sprint: o.task.sprint ? String(o.task.sprint) : null, assignees: (o.task.assignees || []).map(person).filter(Boolean) } : null,
-    upload: o.upload && o.upload._id ? { _id: String(o.upload._id), title: o.upload.title, kind: o.upload.kind, posterUrl: o.upload.posterUrl, mediaUrl: o.upload.mediaUrl, status: o.upload.status, caption: o.upload.caption, posted: Boolean(o.upload.instagramMediaId), durationSec: o.upload.durationSec } : null,
+    upload: o.upload && o.upload._id ? { _id: String(o.upload._id), title: o.upload.title, kind: o.upload.kind, posterUrl: o.upload.posterUrl, mediaUrl: o.upload.mediaUrl, status: o.upload.status, caption: o.upload.caption, posted: Boolean(o.upload.instagramMediaId), durationSec: o.upload.durationSec, whatsappGroups: groupsOf(o.upload) } : null,
     instagramPermalink: o.instagramPermalink,
     error: o.error,
     createdBy: o.createdBy ? String(o.createdBy) : null,

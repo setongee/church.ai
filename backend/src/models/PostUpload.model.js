@@ -36,7 +36,9 @@ const postUploadSchema = new mongoose.Schema(
     instagramPermalink: { type: String },
     instagramPublishedAt: { type: Date },
     // The WhatsApp group this post also goes to (chosen when posting or scheduling), and how that went.
-    whatsappGroup: { type: new mongoose.Schema({ id: String, name: String }, { _id: false }), default: undefined },
+    whatsappGroup: { type: new mongoose.Schema({ id: String, name: String }, { _id: false }), default: undefined }, // the one group, before several could be chosen
+    whatsappGroups: { type: [new mongoose.Schema({ id: String, name: String }, { _id: false })], default: [] },
+    whatsappSentTo: { type: [String], default: [] }, // ids of the groups it has already reached (a retry never posts twice)
     whatsappSentAt: { type: Date },
     whatsappError: { type: String, default: '' },
   },

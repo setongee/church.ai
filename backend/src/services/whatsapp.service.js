@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import makeWASocket, { Browsers, DisconnectReason, fetchLatestBaileysVersion, useMultiFileAuthState } from '@whiskeysockets/baileys';
+import makeWASocket, { Browsers, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion, useMultiFileAuthState } from '@whiskeysockets/baileys';
 
 // Posts to WhatsApp groups from a dedicated number linked as a "linked device" (scan a QR once, like WhatsApp Web).
 // This is the unofficial route: use a number that is only for this app, and keep the volume low.
@@ -122,3 +122,41 @@ export async function sendRaw(groupId, content, quoted) {
   if (!/@g\.us$/.test(groupId || '')) throw Object.assign(new Error('Pick a WhatsApp group first.'), { status: 400 });
   return s.sendMessage(groupId, content, quoted ? { quoted } : undefined);
 }
+
+const digitsOf = (jid) => String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+
+// Everyone in a group (except this number), for choosing who to tag. WhatsApp may identify a member by a LID instead of a phone
+// number: `phone` is the real number when WhatsApp tells us, otherwise ''. `jid` is how to tag them in that group.
+export async function groupMembers(groupId) {
+  const s = ready();
+  if (!/@g\.us$/.test(groupId || '')) throw Object.assign(new Error('Pick a WhatsApp group first.'), { status: 400 });
+  const meta = await s.groupMetadata(groupId);
+  const mine = myIds().map(digitsOf);
+  return (meta.participants || [])
+    .map((p) => {
+      const pn = [p.phoneNumber, p.id].find((j) => /@s\.whatsapp\.net$/.test(j || '')) || '';
+      return { jid: p.id, phone: digitsOf(pn), admin: Boolean(p.admin) };
+    })
+    .filter((m) => m.jid && !mine.includes(digitsOf(m.jid)) && !mine.includes(m.phone));
+}
+
+// Downloads the picture or voice note inside a received message (`node` is its imageMessage / audioMessage). Returns a Buffer, or
+// null when it is too big or can't be fetched (an expired or deleted file).
+export async function downloadMediaNode(node, type, maxBytes = 8 * 1024 * 1024) {
+  try {
+    const stream = await downloadContentFromMessage(node, type);
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > maxBytes) return null;
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  } catch (err) {
+    console.error('[whatsapp] couldn’t download media', err.message);
+    return null;
+  }
+}
+
+export const myNumber = () => state.number;

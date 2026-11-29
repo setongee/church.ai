@@ -6,7 +6,9 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, Check, ExternalLink, ImageOff, ListChecks, Loader2, Send, Trash2, Unlink, UploadCloud, X, Zap } from "lucide-react";
 import { Avatar } from "@/components/notify/ToastHost";
 import { Field, Modal, btnGhost, btnPrimary, inputCls } from "@/components/present/ui";
+import { WhatsappGroupPick, sameGroups, type GroupChoice } from "@/components/WhatsappGroupPick";
 import { assetUrl } from "@/lib/api";
+import { updatePostUpload } from "@/lib/postUpload";
 import {
   DEFAULT_POST_TIME,
   FLOW,
@@ -103,11 +105,27 @@ export function ItemDrawer(props: Props) {
   const [confirm, setConfirm] = useState<"delete" | "publish" | null>(null);
   const [picking, setPicking] = useState(false);
   const [choices, setChoices] = useState<UploadChoice[] | null>(null);
+  // The WhatsApp groups this post also goes to: saved with the upload as soon as they are ticked.
+  const [waGroups, setWaGroups] = useState<GroupChoice[] | null>(null);
+  const [waError, setWaError] = useState("");
 
   const editable = canWrite && !(item && isLocked(item));
   const dirty = JSON.stringify(form) !== JSON.stringify(base);
   const upload: LinkedUpload | UploadChoice | null = item?.upload ?? pendingUpload;
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
+  const savedGroups: GroupChoice[] = item?.upload && "whatsappGroups" in item.upload ? item.upload.whatsappGroups ?? [] : [];
+  const shownGroups = waGroups ?? savedGroups;
+  async function chooseGroups(next: GroupChoice[]) {
+    if (!item?.upload) return;
+    setWaGroups(next);
+    setWaError("");
+    try {
+      await updatePostUpload(item.upload._id, { whatsappGroups: next });
+    } catch (e) {
+      setWaGroups(null);
+      setWaError(e instanceof Error ? e.message : "Couldn’t save the WhatsApp groups.");
+    }
+  }
 
   // Closing with unsaved changes asks first. Escape closes, and the page behind doesn't scroll.
   const { bindPanel, request: close, escape, dialog, onClickCapture } = useCloseGuard(onClose, { extra: dirty && editable, fields: false });
@@ -332,6 +350,14 @@ export function ItemDrawer(props: Props) {
               </>
             )}
           </section>
+
+          {/* Where else it goes: WhatsApp groups */}
+          {item?.upload && !item.upload.posted && item.status !== "published" && editable && (
+            <section className={card}>
+              <WhatsappGroupPick value={shownGroups} onChange={(g) => !sameGroups(g, shownGroups) && void chooseGroups(g)} />
+              {waError && <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{waError}</p>}
+            </section>
+          )}
 
           {/* The video or picture that gets posted */}
           <section className={card}>

@@ -42,7 +42,8 @@ function lastJsonObject(text) {
   return null;
 }
 
-async function callOpenRouterJSON({ system, user, maxTokens = 500, temperature = 0.4, model = env.openrouterModel }) {
+// `images` is an optional list of data: URLs the model should look at together with `user`.
+async function callOpenRouterJSON({ system, user, maxTokens = 500, temperature = 0.4, model = env.openrouterModel, images = [] }) {
   if (!env.openrouterApiKey) {
     console.warn('[openrouter] missing OPENROUTER_API_KEY, skipping LLM call');
     return null;
@@ -60,7 +61,7 @@ async function callOpenRouterJSON({ system, user, maxTokens = 500, temperature =
       model,
       messages: [
         { role: 'system', content: system },
-        { role: 'user', content: user },
+        { role: 'user', content: images.length ? [{ type: 'text', text: user }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))] : user },
       ],
       response_format: { type: 'json_object' },
       temperature,
