@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import makeWASocket, { Browsers, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion, useMultiFileAuthState } from '@whiskeysockets/baileys';
+import makeWASocket, { Browsers, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion, fetchLatestWaWebVersion, useMultiFileAuthState } from '@whiskeysockets/baileys';
 
 // Posts to WhatsApp groups from a dedicated number linked as a "linked device" (scan a QR once, like WhatsApp Web).
 // This is the unofficial route: use a number that is only for this app, and keep the volume low.
@@ -27,9 +27,25 @@ const myIds = () => [sock?.user?.id, sock?.user?.lid].filter(Boolean);
 export const hasSavedSession = () => fs.existsSync(path.join(AUTH_DIR, 'creds.json'));
 export const whatsappStatus = () => ({ ...state });
 
+// WhatsApp refuses clients that announce an old web version (error 405 "Connection Failure": it started on 30 Nov 2026, and the
+// version built into the library is behind). So the live version is asked for from WhatsApp itself, and only if that fails does
+// the library's own list get used.
+async function currentWaVersion() {
+  const within = (p, ms) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), ms))]);
+  try {
+    const { version } = await within(fetchLatestWaWebVersion(), 6000);
+    if (Array.isArray(version) && version.length === 3) return version;
+  } catch (err) {
+    console.warn('[whatsapp] couldn’t read the live WhatsApp Web version:', err.message);
+  }
+  return (await within(fetchLatestBaileysVersion(), 6000).catch(() => ({ version: undefined }))).version;
+}
+
+let refusals = 0; // connections in a row that WhatsApp refused
+
 async function open() {
   const { state: auth, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  const version = await currentWaVersion();
   state.status = 'connecting';
   state.error = '';
   const s = makeWASocket({ auth, version, logger, browser: Browsers.macOS('Desktop'), markOnlineOnConnect: false, syncFullHistory: false });
@@ -49,12 +65,14 @@ async function open() {
       state.qr = await QRCode.toDataURL(qr, { margin: 1, width: 280 });
     }
     if (connection === 'open') {
+      refusals = 0;
       state.status = 'connected';
       state.qr = '';
       state.number = (s.user?.id ?? '').split(':')[0].split('@')[0];
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
+      console.log(`[whatsapp] connection closed (code ${code ?? '?'}): ${lastDisconnect?.error?.message ?? 'no reason given'}`);
       sock = null;
       state.qr = '';
       if (code === DisconnectReason.loggedOut) {
@@ -62,6 +80,11 @@ async function open() {
         fs.rmSync(AUTH_DIR, { recursive: true, force: true });
         Object.assign(state, { status: 'disconnected', number: '', error: 'This number was unlinked from WhatsApp. Connect it again.' });
         wantConnected = false;
+      } else if (code === 405 && ++refusals >= 4) {
+        // Refused over and over: say so instead of showing "Connecting…" for ever.
+        wantConnected = false;
+        refusals = 0;
+        Object.assign(state, { status: 'disconnected', error: 'WhatsApp refused the connection (error 405). This is on WhatsApp’s side or the connection library is out of date. Try again in a few minutes.' });
       } else if (wantConnected) {
         state.status = 'connecting';
         setTimeout(() => start().catch((e) => console.error('[whatsapp] reconnect failed', e.message)), code === DisconnectReason.restartRequired ? 0 : 3000);
