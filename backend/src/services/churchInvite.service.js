@@ -3,7 +3,7 @@ import { InvitePlan, InviteSms } from '../models/Invite.model.js';
 import { callOpenRouterJSON } from './openrouter.service.js';
 import { io } from './churchIo.js';
 import { TZ, addDays, localDay, localHour, niceDay, zonedTime } from './churchTime.js';
-import { normalizePhone } from './sms.service.js';
+import { SMS_BATCH_MAX, isAccountProblem, normalizePhone } from './sms.service.js';
 
 // Invitations by SMS. Someone tags the bot in a group with a list of phone numbers ("please remind these people about Sunday
 // service"). The bot asks whether to personalise the texts with names, then schedules an invitation and reminders for each
@@ -382,20 +382,44 @@ export async function cancelPlan(id) {
   return plan;
 }
 
-// Sends the texts that are due. One at a time, oldest first; a text more than six hours late is dropped (nobody wants an
-// invitation after the fact), and a failed one is retried a couple of times.
+// Sends the texts that are due. Texts with the same wording from one plan (everyone gets the same message when there are no
+// names) go out as ONE request with all the numbers; personalised ones go one at a time. A text more than six hours late is
+// dropped (nobody wants an invitation after the fact), and a failed one is retried a couple of times.
+async function settle(row, res, now) {
+  if (res.ok) await InviteSms.updateOne({ _id: row._id }, { status: 'sent', sentAt: new Date(), error: '', batch: '' });
+  else if (row.attempts + 1 >= 3) await InviteSms.updateOne({ _id: row._id }, { status: 'failed', attempts: row.attempts + 1, error: String(res.error || 'Could not send.').slice(0, 300), batch: '' });
+  else await InviteSms.updateOne({ _id: row._id }, { status: 'pending', attempts: row.attempts + 1, sendAt: new Date(now.getTime() + 10 * 60_000), error: String(res.error || '').slice(0, 300), batch: '' });
+}
+
+const attempt = (to, message) => io.sms({ to, message }).catch((err) => ({ ok: false, error: err.message }));
+
+async function deliver(rows, now) {
+  const message = rows[0].text;
+  const res = await attempt(rows.length === 1 ? rows[0].to : rows.map((r) => r.to), message);
+  if (res.ok || rows.length === 1 || isAccountProblem(res)) {
+    for (const row of rows) await settle(row, res, now);
+    return;
+  }
+  // The request was refused (most likely one bad number): send them one by one so the good numbers still get theirs.
+  for (const row of rows) await settle(row, await attempt(row.to, message), now);
+}
+
 export async function runInviteSms(now = new Date()) {
   if (!io.smsReady()) return;
-  for (let sent = 0; sent < 60; sent++) {
-    const row = await InviteSms.findOneAndUpdate({ status: 'pending', sendAt: { $lte: now } }, { status: 'sending' }, { sort: { sendAt: 1 }, new: true });
-    if (!row) break;
-    if (now.getTime() - row.sendAt.getTime() > SIX_HOURS) {
-      await InviteSms.updateOne({ _id: row._id }, { status: 'failed', error: 'Missed its time.' });
-      continue;
+  for (let batches = 0; batches < 30; batches++) {
+    const first = await InviteSms.findOneAndUpdate({ status: 'pending', sendAt: { $lte: now } }, { status: 'sending' }, { sort: { sendAt: 1 }, new: true });
+    if (!first) break;
+    let rows = [first];
+    // Others waiting with the very same text from the same plan: claim them for this request (a row can only be claimed once).
+    const mates = await InviteSms.find({ status: 'pending', sendAt: { $lte: now }, plan: first.plan, kind: first.kind, text: first.text }).sort({ sendAt: 1 }).limit(SMS_BATCH_MAX - 1).select('_id').lean();
+    if (mates.length) {
+      const token = String(first._id);
+      await InviteSms.updateMany({ _id: { $in: mates.map((m) => m._id) }, status: 'pending' }, { status: 'sending', batch: token });
+      rows = rows.concat(await InviteSms.find({ batch: token, status: 'sending' }));
     }
-    const res = await io.sms({ to: row.to, message: row.text }).catch((err) => ({ ok: false, error: err.message }));
-    if (res.ok) await InviteSms.updateOne({ _id: row._id }, { status: 'sent', sentAt: new Date(), error: '' });
-    else if (row.attempts + 1 >= 3) await InviteSms.updateOne({ _id: row._id }, { status: 'failed', attempts: row.attempts + 1, error: String(res.error || 'Could not send.').slice(0, 300) });
-    else await InviteSms.updateOne({ _id: row._id }, { status: 'pending', attempts: row.attempts + 1, sendAt: new Date(now.getTime() + 10 * 60_000), error: String(res.error || '').slice(0, 300) });
+    const late = rows.filter((r) => now.getTime() - r.sendAt.getTime() > SIX_HOURS);
+    if (late.length) await InviteSms.updateMany({ _id: { $in: late.map((r) => r._id) } }, { status: 'failed', error: 'Missed its time.', batch: '' });
+    const due = rows.filter((r) => !late.includes(r));
+    if (due.length) await deliver(due, now);
   }
 }

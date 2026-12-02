@@ -13,7 +13,7 @@ const real = {
     const { utterances } = await transcribeFile(buffer, String(mimetype).split(';')[0] || 'audio/ogg');
     return utterances.map((u) => u.text).join(' ').trim();
   },
-  sms: sendSms, // ({ to, message }) -> { ok, error? }
+  sms: sendSms, // ({ to: number or [numbers], message }) -> { ok, error?, code? }: a list is one request, same text for all
   smsReady: smsConfigured,
   members: groupMembers, // (groupId) -> [{ jid, phone, admin }]
 };

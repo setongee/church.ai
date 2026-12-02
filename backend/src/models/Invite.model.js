@@ -46,6 +46,7 @@ const inviteSmsSchema = new mongoose.Schema(
     text: { type: String, required: true },
     sendAt: { type: Date, required: true, index: true },
     status: { type: String, enum: ['pending', 'sending', 'sent', 'failed', 'cancelled'], default: 'pending', index: true },
+    batch: { type: String, default: '' }, // set while a group of identical texts is being sent in one request
     attempts: { type: Number, default: 0 },
     error: { type: String, default: '' },
     sentAt: { type: Date, default: null },
