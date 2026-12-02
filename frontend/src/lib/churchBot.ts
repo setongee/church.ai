@@ -1,4 +1,5 @@
 import { authHeaders, handleUnauthorized } from "./auth";
+import type { SmsWording } from "./smsTemplate";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 
@@ -61,6 +62,7 @@ export interface BotEvent {
   description: string;
   groupIds: string[];
   remindAt: RemindAt[];
+  sms: SmsWording; // this event's own SMS wording ('' = the standard wording)
   attending: string[];
 }
 export type BotEventInput = Omit<BotEvent, "id" | "attending" | "nextDay">;

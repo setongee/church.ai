@@ -119,6 +119,7 @@ function shapeEvent(doc) {
     description: e.description || '',
     groupIds: e.groupIds || [],
     remindAt: (e.remindAt || []).map((s) => ({ daysBefore: s.daysBefore, hour: s.hour })),
+    sms: { invite: e.sms?.invite || '', dayBefore: e.sms?.dayBefore || '', sameDay: e.sms?.sameDay || '' },
     attending: next ? going(o).map((p) => p.name || 'Someone') : [],
   };
 }
@@ -151,6 +152,10 @@ function eventFields(b, creating) {
       .filter((s) => Number.isInteger(s.daysBefore) && s.daysBefore >= 0 && s.daysBefore <= 30 && Number.isInteger(s.hour) && s.hour >= 0 && s.hour <= 23)
       .filter((s) => !seen.has(`${s.daysBefore}:${s.hour}`) && seen.add(`${s.daysBefore}:${s.hour}`))
       .slice(0, 6);
+  }
+  if (b.sms !== undefined) {
+    const t = b.sms && typeof b.sms === 'object' ? b.sms : {};
+    out.sms = { invite: str(t.invite, 320), dayBefore: str(t.dayBefore, 320), sameDay: str(t.sameDay, 320) };
   }
   return out;
 }

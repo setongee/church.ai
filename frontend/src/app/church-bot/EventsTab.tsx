@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, Loader2, Pencil, Repeat, Trash2, X } from "lucide-react";
+import { CalendarDays, Loader2, MessageSquareText, Pencil, Repeat, Trash2, X } from "lucide-react";
 import { addBotEvent, deleteBotEvent, getBotEvents, updateBotEvent, type BotEvent, type BotEventInput, type BotGroup } from "@/lib/churchBot";
+import { renderSms, SMS_FIELDS, SMS_PLACEHOLDERS, SUGGESTED, type SmsWording } from "@/lib/smsTemplate";
 import { card, ErrorNote, ghost, HourSelect, iconBtn, input, niceDate, noPersist, primary, Toggle, weekdayOf } from "./ui";
 
-const blank: BotEventInput = { title: "", kind: "event", repeat: "none", date: "", endsOn: "", time: "", location: "", description: "", groupIds: [], remindAt: [] };
+const blank: BotEventInput = { title: "", kind: "event", repeat: "none", date: "", endsOn: "", time: "", location: "", description: "", groupIds: [], remindAt: [], sms: { invite: "", dayBefore: "", sameDay: "" } };
 const daysLabel = (d: number) => (d === 0 ? "On the day" : d === 1 ? "1 day before" : `${d} days before`);
 
 // The next date (as YYYY-MM-DD, local) that falls on `weekday` (0 = Sunday), today included.
@@ -31,11 +32,15 @@ export function EventsTab({ groups }: { groups: BotGroup[] }) {
   const del = useMutation({ mutationFn: deleteBotEvent, onSuccess: () => qc.invalidateQueries({ queryKey: ["bot", "events"] }) });
   const edit = (e: BotEvent) => {
     setEditing(e.id);
-    setF({ title: e.title, kind: e.kind, repeat: e.repeat, date: e.date, endsOn: e.endsOn, time: e.time, location: e.location, description: e.description, groupIds: e.groupIds, remindAt: e.remindAt });
+    setF({ title: e.title, kind: e.kind, repeat: e.repeat, date: e.date, endsOn: e.endsOn, time: e.time, location: e.location, description: e.description, groupIds: e.groupIds, remindAt: e.remindAt, sms: e.sms ?? blank.sms });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const preset = (title: string, weekday: number, time: string) => setF({ ...blank, title, kind: "service", repeat: "weekly", date: nextWeekday(weekday), time });
   const custom = f.remindAt.length > 0;
+  const [smsOpen, setSmsOpen] = useState(false);
+  const [smsField, setSmsField] = useState<keyof SmsWording>("invite");
+  const setSms = (k: keyof SmsWording, v: string) => set({ sms: { ...f.sms, [k]: v } });
+  const hasSms = Object.values(f.sms).some((v) => v.trim());
 
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,28rem)]">
@@ -63,6 +68,11 @@ export function EventsTab({ groups }: { groups: BotGroup[] }) {
                   {e.groupIds.length ? `Groups: ${e.groupIds.map((id) => groups.find((g) => g.id === id)?.name || "a group").join(", ")}` : "All groups with reminders on"}
                   {e.remindAt.length ? ` · Reminders: ${e.remindAt.map((r) => `${daysLabel(r.daysBefore).toLowerCase()} at ${r.hour % 12 || 12}${r.hour < 12 ? "am" : "pm"}`).join(", ")}` : ""}
                 </p>
+                {Object.values(e.sms ?? {}).some((v) => v.trim()) && (
+                  <p className="mt-0.5 flex items-center gap-1 text-xs text-neutral-400">
+                    <MessageSquareText size={11} /> Own SMS wording
+                  </p>
+                )}
                 {e.attending.length > 0 && (
                   <p className="mt-1 text-xs text-green-700">
                     {e.attending.length} attending: {e.attending.slice(0, 6).join(", ")}
@@ -182,6 +192,52 @@ export function EventsTab({ groups }: { groups: BotGroup[] }) {
                   </button>
                 )}
                 <p className="text-xs text-neutral-400">A reminder on the day itself is not sent after 8pm.</p>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <button type="button" onClick={() => setSmsOpen((o) => !o)} className="flex w-full items-center justify-between gap-2 rounded-xl border border-neutral-200 px-3 py-2 text-left text-sm font-medium text-neutral-700 hover:bg-neutral-50" aria-expanded={smsOpen}>
+              <span className="flex items-center gap-2">
+                <MessageSquareText size={15} className="text-orange-600" /> SMS wording for invitations
+              </span>
+              <span className="text-xs font-normal text-neutral-400">{hasSms ? "Custom" : "Standard"}</span>
+            </button>
+            {smsOpen && (
+              <div className="space-y-3 rounded-xl bg-neutral-50 p-3">
+                <p className="text-xs text-neutral-500">What people are texted when the bot invites them to this {f.kind}. Leave a box empty to use the standard wording.</p>
+                {SMS_FIELDS.map((fld) => (
+                  <label key={fld.key} className="block">
+                    <span className="mb-1 block text-xs font-medium text-neutral-600">{fld.label}</span>
+                    <textarea value={f.sms[fld.key]} onFocus={() => setSmsField(fld.key)} onChange={(e) => setSms(fld.key, e.target.value)} className={input} rows={3} maxLength={320} placeholder="Standard wording" />
+                    <span className="mt-0.5 flex justify-between gap-2 text-[11px] text-neutral-400">
+                      <span>{fld.hint}</span>
+                      <span className="shrink-0">{f.sms[fld.key].length}/320</span>
+                    </span>
+                    {f.sms[fld.key].trim() && <span className="mt-1 block rounded-lg bg-white px-2.5 py-2 text-xs text-neutral-700 ring-1 ring-neutral-200">{renderSms(f.sms[fld.key], f) || "…"}</span>}
+                  </label>
+                ))}
+                <div>
+                  <p className="mb-1 text-xs font-medium text-neutral-600">Add a detail to the box you’re editing</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SMS_PLACEHOLDERS.map((p) => (
+                      <button key={p.token} type="button" title={p.means} onClick={() => setSms(smsField, `${f.sms[smsField]}${f.sms[smsField] && !/\s$/.test(f.sms[smsField]) ? " " : ""}${p.token}`.slice(0, 320))} className="rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-[11px] text-neutral-700 hover:border-orange-300 hover:text-orange-700">
+                        {p.token}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-1 text-[11px] text-neutral-400">Hover a detail to see what it fills in. The preview uses the name “Adeola”.</p>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" onClick={() => set({ sms: { ...SUGGESTED } })} className="text-sm font-semibold text-orange-600 hover:underline">
+                    Use suggested wording
+                  </button>
+                  {hasSms && (
+                    <button type="button" onClick={() => set({ sms: { invite: "", dayBefore: "", sameDay: "" } })} className="text-sm font-medium text-neutral-500 hover:text-neutral-800">
+                      Back to standard
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

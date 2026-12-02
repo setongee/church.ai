@@ -127,7 +127,43 @@ export async function pendingPlan(groupId, senderKey) {
 const shortDay = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const at = (d) => new Date(d).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: TZ });
 
+const TEMPLATE_VARS = /\{(name|title|day|when|time|location|from|church)\}/gi;
+
+// Fills an event's own SMS wording in. {name} is "friend" when we don't know it; a part that is empty (no location, no church)
+// simply disappears, and the commas/spaces it leaves behind are tidied.
+export function renderTemplate(template, plan, name, church) {
+  const day = shortDay(plan.day);
+  const vars = {
+    name: name || 'friend',
+    title: plan.title,
+    day,
+    when: `${day}${plan.time ? ` at ${plan.time}` : ''}`,
+    time: plan.time || '',
+    location: plan.location || '',
+    from: firstName(plan.requesterName) || 'a friend',
+    church: church || '',
+  };
+  return String(template)
+    .replace(TEMPLATE_VARS, (_, key) => vars[key.toLowerCase()])
+    .replace(/\(\s*\)/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([,.!?;:])/g, '$1')
+    .replace(/,\s*([.!?])/g, '$1')
+    .replace(/,(\s*,)+/g, ',')
+    .trim()
+    .slice(0, 320);
+}
+
+// The texts an event hands to a plan: its own wording for any of the three, '' where it has none.
+export function pickTemplates(sms) {
+  const out = {};
+  for (const k of ['invite', 'dayBefore', 'sameDay']) out[k] = typeof sms?.[k] === 'string' ? sms[k].trim().slice(0, 320) : '';
+  return Object.values(out).some(Boolean) ? out : undefined;
+}
+
 export function smsText(kind, plan, name, church) {
+  const own = String(plan.templates?.[kind] || '').trim();
+  if (own) return renderTemplate(own, plan, name, church);
   const from = firstName(plan.requesterName) || 'a friend';
   const detail = `${plan.time ? ` at ${plan.time}` : ''}${plan.location ? `, ${plan.location}` : ''}`;
   if (kind === 'invite') return `${name ? `Hi ${name},` : 'Hello,'} I am inviting you to ${plan.title} on ${shortDay(plan.day)}${detail}. You are most welcome! From ${from}${church ? ` (${church})` : ''}.`.slice(0, 320);
@@ -258,6 +294,7 @@ export async function startInvite({ config, groupId, m, event, contacts, say, ev
     requesterName: m.senderName,
     eventId: event.id,
     ...draft,
+    templates: pickTemplates(event.item?.sms),
     contacts,
     everyone: all,
     custom: custom || undefined,

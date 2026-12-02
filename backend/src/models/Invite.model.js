@@ -24,6 +24,11 @@ const invitePlanSchema = new mongoose.Schema(
       type: new mongoose.Schema({ kind: { type: String, enum: ['invite', 'dayBefore', 'sameDay'] }, hour: Number, minute: { type: Number, default: 0 }, day: { type: String, default: '' } }, { _id: false }),
       default: undefined,
     },
+    // The event's SMS wording when the plan was made (so editing the event later doesn't change texts already planned).
+    templates: {
+      type: new mongoose.Schema({ invite: { type: String, default: '' }, dayBefore: { type: String, default: '' }, sameDay: { type: String, default: '' } }, { _id: false }),
+      default: undefined,
+    },
     state: { type: String, enum: ['asking', 'scheduled', 'cancelled'], default: 'asking', index: true },
     messageCount: { type: Number, default: 0 },
     expiresAt: { type: Date, default: null }, // an 'asking' plan nobody answered

@@ -22,6 +22,15 @@ const eventSchema = new mongoose.Schema(
       type: [new mongoose.Schema({ daysBefore: { type: Number, min: 0, max: 30, required: true }, hour: { type: Number, min: 0, max: 23, required: true } }, { _id: false })],
       default: [],
     },
+    // The wording of the SMS invitations for this event: the invitation itself, the evening-before reminder and the morning-of
+    // reminder. {name} {title} {day} {when} {time} {location} {from} {church} are filled in. Empty = the bot's standard wording.
+    sms: {
+      type: new mongoose.Schema(
+        { invite: { type: String, default: '', maxlength: 320 }, dayBefore: { type: String, default: '', maxlength: 320 }, sameDay: { type: String, default: '', maxlength: 320 } },
+        { _id: false }
+      ),
+      default: () => ({}),
+    },
     // People who told the bot they're coming. `key` is who they are on WhatsApp (so saying it twice doesn't count twice).
     // `day` is which occurrence (YYYY-MM-DD) for a weekly service.
     attending: {
