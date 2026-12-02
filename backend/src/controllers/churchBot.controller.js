@@ -222,7 +222,7 @@ export async function ask(req, res) {
   const config = await getBotConfig();
   const group = req.body?.groupId ? findGroup(config, req.body.groupId) : null;
   const r = await respond({ text, senderName: str(req.body?.name, 60) || req.user?.name || 'Member', group, dry: true });
-  const reply = r.action === 'invite' ? `${r.reply}\n\n(In the group I would now ask about names for ${r.contacts.length} number${r.contacts.length === 1 ? '' : 's'}, then schedule texts for ${r.event.title}.)` : r.reply;
+  const reply = r.action === 'invite' ? `${r.reply}\n\n(${r.everyone ? `In the group, if the sender is a group admin I would list the members I can text and ask for a yes` : `In the group I would now ask about names for ${r.contacts.length} number${r.contacts.length === 1 ? '' : 's'}`}${r.sendAt ? `, using the time asked for (admins only)` : ''}, then schedule texts for ${r.event.title}.)` : r.reply;
   res.json({ reply, action: r.action, birthday: r.birthday ?? null, image: r.image ? `data:image/png;base64,${r.image.toString('base64')}` : null });
 }
 

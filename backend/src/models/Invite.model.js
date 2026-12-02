@@ -17,6 +17,13 @@ const invitePlanSchema = new mongoose.Schema(
     time: { type: String, default: '' },
     location: { type: String, default: '' },
     contacts: { type: [contactSchema], default: [] },
+    // Set by a group admin only: "everyone" = every member of the group whose number WhatsApp shows (the bot asks them to confirm
+    // before scheduling), `custom` = the time they asked for ("send it at 3pm"): which text, what time, optionally which day.
+    everyone: { type: Boolean, default: false },
+    custom: {
+      type: new mongoose.Schema({ kind: { type: String, enum: ['invite', 'dayBefore', 'sameDay'] }, hour: Number, minute: { type: Number, default: 0 }, day: { type: String, default: '' } }, { _id: false }),
+      default: undefined,
+    },
     state: { type: String, enum: ['asking', 'scheduled', 'cancelled'], default: 'asking', index: true },
     messageCount: { type: Number, default: 0 },
     expiresAt: { type: Date, default: null }, // an 'asking' plan nobody answered

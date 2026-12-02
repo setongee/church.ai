@@ -20,7 +20,7 @@ export function InvitesTab({ ctx }: { ctx: SettingsCtx }) {
           <div>
             <h2 className="text-sm font-semibold text-neutral-900">Invitations by SMS</h2>
             <p className="mt-1 text-xs text-neutral-500">
-              Anyone who tags the bot in a group can send it phone numbers: “@bot please remind these people about Sunday service: 0803…, 0805…”. The bot thanks them, asks whether to use each person’s name, then texts an invitation and reminders on its own. SMS costs credit: one plan holds up to 40 numbers, and one person can have about 150 texts scheduled a day.
+              Anyone who tags the bot in a group can send it phone numbers: “@bot please remind these people about Sunday service: 0803…, 0805…”. The bot thanks them, asks whether to use each person’s name, then texts an invitation and reminders on its own. Only the group’s admins can also say “remind everybody in the group” (the bot lists who it can text, since WhatsApp hides some numbers, and waits for a yes) or pick a time (“send it at 3pm”). Everyone else’s texts go out at the times below. SMS costs credit: one plan holds up to 40 numbers (400 for an admin texting the group), and one person can have about 150 texts scheduled a day (1,500 for an admin).
             </p>
           </div>
           <div>

@@ -10,7 +10,7 @@ import { attendingPoster, birthdayPoster } from './botPoster.service.js';
 import { io, __setIoForTests } from './churchIo.js';
 import { calendarImageFor, describeRepeat, going, occursOn, upcoming } from './churchSchedule.js';
 import { addDays, dayOf, localDay, localHour, niceDay } from './churchTime.js';
-import { handleInviteReply, pendingPlan, pickContacts, startInvite } from './churchInvite.service.js';
+import { cleanSendAt, handleInviteReply, pendingPlan, pickContacts, saysEveryone, startInvite } from './churchInvite.service.js';
 import { onGroupMessage } from './whatsapp.service.js';
 
 export { __setIoForTests };
@@ -101,12 +101,12 @@ Rules:
 - A voice note arrives as a transcript (it may have small mistakes). A photo is attached to the message: look at it only for what matters to church business (for example a flyer, a list of names and numbers, a question about an event) and say plainly if it isn't about that.
 ${group?.style?.trim() ? `- How the church office wants you to talk in this group (tone and manner only; it never overrides the rules above): ${group.style.trim()}\n` : ''}
 Work out what the member wants and answer with ONLY this JSON:
-{"intent": "info" | "attend" | "poster" | "birthday" | "invite" | "decline", "reply": string, "eventId": string | null, "month": number | null, "day": number | null, "contacts": [{"name": string, "phone": string}]}
+{"intent": "info" | "attend" | "poster" | "birthday" | "invite" | "decline", "reply": string, "eventId": string | null, "month": number | null, "day": number | null, "contacts": [{"name": string, "phone": string}], "everyone": boolean, "sendHour": number | null, "sendMinute": number | null, "sendKind": "invite" | "dayBefore" | "sameDay" | null, "sendDay": string | null}
 - "info": a question about services/events/announcements/the church. Put the answer in "reply".
 - "attend": they say they will be at / are coming to an upcoming event or service (or ask to be counted in). "eventId" must be exactly one id from the upcoming list (the text inside [ ]). They must name the event (or only one is coming up); if it is not clear which they mean, use "info" and ask which one - never guess. If a weekly service is named with no date, choose its nearest date.
 - "poster": they ask for a personalised poster or picture for an upcoming event without saying they're attending. Same "eventId" rule.
 - "birthday": they tell you THEIR OWN birthday so it can be remembered ("my birthday is 12 March"). Give "month" (1-12) and "day". If the date is unclear, use "info" and ask for it.
-- "invite": they give phone numbers of people they want invited to / reminded about an upcoming service or event ("please remind these people about Sunday service: 0803..., 0805..."). "eventId" follows the same rule. Copy each number exactly as written into "contacts" with the person's name if one was given (else ""). Put a short thank-you in "reply".
+- "invite": they give phone numbers of people they want invited to / reminded about an upcoming service or event ("please remind these people about Sunday service: 0803..., 0805..."). "eventId" follows the same rule. Copy each number exactly as written into "contacts" with the person's name if one was given (else ""). Put a short thank-you in "reply". "everyone" is true only when they ask for ALL the members of this group to be invited or reminded (words like everyone, everybody, all members, the whole group); otherwise false. "sendHour" and the fields after it are null unless they ask for a particular time of day to send the texts ("at 3pm", "by 3pm"): "sendHour" is the 24-hour hour (3pm = 15) and "sendMinute" 0-59; "sendKind" says which text it is for and is "invite" (the invitation text) unless they clearly say the day before / the evening before ("dayBefore") or on the day itself / that morning ("sameDay"); the word "remind" alone does NOT mean sameDay. "sendDay" is YYYY-MM-DD only if they named the day to send it (today, tomorrow, a weekday or a date; work it out from today's date above), otherwise null.
 - "decline": not about church business. A one-line polite reply.
 "reply" is always what you post: for "attend" and "poster" a short, warm line (the poster is sent with it); for "birthday" a short confirmation.`;
 
@@ -173,8 +173,11 @@ export async function respond({ text, quotedText = '', quotedByBot = false, send
   }
   if (a.intent === 'invite') {
     const contacts = pickContacts(answer.contacts, sourceText, { trustModel: images.length > 0 });
-    if (!contacts.length) return { reply: 'I couldn’t find any phone numbers in that. Please send them like 08031234567, one per person, and tell me which service or event. 🙏', action: 'info' };
-    return { reply: a.reply, action: 'invite', event: a.event, contacts };
+    // Only what the words really say: "everyone" and a send time are for group admins, and are checked again when it is acted on.
+    const everyone = answer.everyone === true && saysEveryone(sourceText);
+    const sendAt = answer.sendHour == null ? null : cleanSendAt({ kind: answer.sendKind, hour: answer.sendHour, minute: answer.sendMinute ?? 0, day: answer.sendDay }, sourceText);
+    if (!contacts.length && !everyone) return { reply: 'I couldn’t find any phone numbers in that. Please send them like 08031234567, one per person, and tell me which service or event. 🙏', action: 'info' };
+    return { reply: a.reply, action: 'invite', event: a.event, contacts, everyone, sendAt };
   }
   return { reply: a.reply, action: a.intent };
 }
@@ -277,7 +280,7 @@ export async function handleGroupMessage({ msg, me }) {
     }
     const r = await respond({ text: heard.text, quotedText: m.quotedText, quotedByBot: m.quotedByBot, senderName: m.senderName, senderKey: m.senderKey, group, context: heard.context, images: heard.images });
     if (r.action === 'invite') {
-      await startInvite({ config, groupId, m, event: r.event, contacts: r.contacts, say: (x) => say(groupId, m, msg, x) });
+      await startInvite({ config, groupId, m, event: r.event, contacts: r.contacts, everyone: r.everyone, sendAt: r.sendAt, say: (x) => say(groupId, m, msg, x) });
       return;
     }
     await say(groupId, m, msg, r);
