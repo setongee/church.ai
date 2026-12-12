@@ -119,6 +119,11 @@ function ready() {
   return sock;
 }
 
+// The name people see for this number (and find in the @ list).
+export async function setProfileName(name) {
+  await ready().updateProfileName(String(name).trim().slice(0, 25));
+}
+
 export async function listGroups() {
   const groups = await ready().groupFetchAllParticipating();
   return Object.values(groups)

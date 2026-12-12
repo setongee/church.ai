@@ -2,6 +2,7 @@ import { findGroup, getBotConfig } from '../models/ChurchBot.model.js';
 import { InvitePlan, InviteSms } from '../models/Invite.model.js';
 import { callOpenRouterJSON } from './openrouter.service.js';
 import { io } from './churchIo.js';
+import { roleOf } from './churchPeople.js';
 import { TZ, addDays, localDay, localHour, niceDay, zonedTime } from './churchTime.js';
 import { SMS_BATCH_MAX, isAccountProblem, normalizePhone } from './sms.service.js';
 
@@ -53,7 +54,8 @@ const digitsOf = (jid) => String(jid || '').split('@')[0].split(':')[0].replace(
 
 // Is the sender an admin of this WhatsApp group? WhatsApp may name a member by phone number or by LID, so every id we have for
 // the sender is compared with both of the member's. Anything unclear (can't read the member list) counts as "no".
-export async function senderIsAdmin(groupId, m) {
+export async function senderIsAdmin(groupId, m, config = null) {
+  if (config && roleOf(config, m).role !== 'member') return true; // a pastor or the admin on the church's own list
   const mine = new Set([digitsOf(m.senderJid), String(m.senderKey || '').startsWith('lid:') ? '' : digitsOf(m.senderKey), String(m.senderKey || '').startsWith('lid:') ? digitsOf(m.senderKey.slice(4)) : ''].filter(Boolean));
   if (!mine.size) return false;
   try {
@@ -233,7 +235,7 @@ export async function startInvite({ config, groupId, m, event, contacts, say, ev
   let notice = '';
   let admin = false;
   if (all || custom) {
-    admin = await senderIsAdmin(groupId, m);
+    admin = await senderIsAdmin(groupId, m, config);
     if (!admin) {
       if (custom) notice += 'Only group admins can choose when the texts go, so I’ll use our usual times. ';
       if (all && !contacts.length) {

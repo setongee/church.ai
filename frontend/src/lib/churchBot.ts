@@ -29,6 +29,31 @@ export interface GroupBirthdays {
   hour: number;
   poster: boolean;
 }
+// Someone by how WhatsApp knows them: a number and/or the hidden id a group may show instead.
+export interface PersonRef {
+  name: string;
+  phone: string;
+  jid: string;
+}
+export interface BotPersonEntry extends PersonRef {
+  id: string;
+  role: "pastor" | "admin";
+}
+export interface BotDepartment {
+  id: string;
+  name: string;
+  covers: string;
+  contact: PersonRef;
+  accountable: PersonRef;
+}
+export interface BotNote {
+  id: string;
+  text: string;
+  role: "pastor" | "admin";
+  byName: string;
+  active: boolean;
+  createdAt: string;
+}
 export interface BotGroup {
   id: string;
   name: string;
@@ -37,13 +62,18 @@ export interface BotGroup {
   about: string;
   reminders: GroupReminders;
   birthdays: GroupBirthdays;
+  pausedUntil: string | null; // reminders held until then (set by a pastor or the admin in the group)
 }
 export interface BotSettings {
   enabled: boolean;
   churchName: string;
+  botName: string;
   about: string;
+  people: BotPersonEntry[];
+  departments: BotDepartment[];
   groups: BotGroup[];
   sms: { firstHour: number; dayBeforeHour: number; sameDayHour: number };
+  warning?: string; // after a save: something that didn’t work (for example the WhatsApp name)
 }
 export interface RemindAt {
   daysBefore: number;
@@ -82,7 +112,7 @@ export interface BotAnswer {
 export interface GroupMembers {
   total: number;
   hidden: number;
-  members: { phone: string; name: string; admin: boolean }[];
+  members: { jid: string; phone: string; name: string; admin: boolean }[]; // phone is '' when WhatsApp hides it
 }
 export interface BotMessage {
   id: string;
@@ -111,7 +141,7 @@ export interface BotInvite {
 }
 
 export const getBotSettings = () => req<BotSettings>("/settings");
-export const saveBotSettings = (s: Partial<BotSettings>) => send<BotSettings>("PUT", "/settings", s);
+export const saveBotSettings = (s: Partial<BotSettings> & { syncProfileName?: boolean }) => send<BotSettings>("PUT", "/settings", s);
 export const getBotEvents = () => req<BotEvent[]>("/events");
 export const addBotEvent = (e: BotEventInput) => send<BotEvent>("POST", "/events", e);
 export const updateBotEvent = (id: string, e: Partial<BotEventInput>) => send<BotEvent>("PATCH", `/events/${id}`, e);
@@ -119,7 +149,11 @@ export const deleteBotEvent = (id: string) => send<{ ok: boolean }>("DELETE", `/
 export const getBotMembers = () => req<BotMember[]>("/members");
 export const addBotMember = (m: { name: string; month: number; day: number; phone?: string }) => send<BotMember>("POST", "/members", m);
 export const deleteBotMember = (id: string) => send<{ ok: boolean }>("DELETE", `/members/${id}`);
-export const askBot = (text: string, groupId?: string, name?: string) => send<BotAnswer>("POST", "/ask", { text, groupId, name });
+export const askBot = (text: string, groupId?: string, name?: string, as?: "member" | "pastor" | "admin") => send<BotAnswer>("POST", "/ask", { text, groupId, name, as });
+export const getBotNotes = () => req<BotNote[]>("/notes");
+export const addBotNote = (n: { text: string; role: "pastor" | "admin"; byName?: string }) => send<BotNote>("POST", "/notes", n);
+export const updateBotNote = (id: string, n: { active?: boolean; text?: string }) => send<BotNote>("PATCH", `/notes/${id}`, n);
+export const deleteBotNote = (id: string) => send<{ ok: boolean }>("DELETE", `/notes/${id}`);
 export const getGroupMembers = (groupId: string) => req<GroupMembers>(`/groups/${encodeURIComponent(groupId)}/members`);
 export const getBotMessages = () => req<BotMessage[]>("/messages");
 export const removeBotMessage = (id: string) => send<{ ok: boolean }>("DELETE", `/messages/${id}`);

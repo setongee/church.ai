@@ -1,6 +1,6 @@
 import { transcribeFile } from './deepgram.service.js';
 import { sendSms, smsConfigured } from './sms.service.js';
-import { downloadMediaNode, groupMembers, sendRaw, sendToGroup, whatsappStatus } from './whatsapp.service.js';
+import { downloadMediaNode, groupMembers, sendRaw, sendToGroup, setProfileName, whatsappStatus } from './whatsapp.service.js';
 
 // Everything the church bot does to the outside world, in one place so tests can swap it and never touch WhatsApp, Deepgram
 // or the SMS provider for real.
@@ -15,6 +15,7 @@ const real = {
   },
   sms: sendSms, // ({ to: number or [numbers], message }) -> { ok, error?, code? }: a list is one request, same text for all
   smsReady: smsConfigured,
+  setProfileName, // (name): the WhatsApp profile name of the linked number
   members: groupMembers, // (groupId) -> [{ jid, phone, admin }]
 };
 

@@ -1,11 +1,16 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import mongoose from 'mongoose';
 import { findGroup, getBotConfig } from '../models/ChurchBot.model.js';
 import { BotMessage } from '../models/BotMessage.model.js';
+import { BotNote } from '../models/BotNote.model.js';
+import { BotPerson } from '../models/BotPerson.model.js';
 import { ChurchEvent } from '../models/ChurchEvent.model.js';
 import { ChurchMember } from '../models/ChurchMember.model.js';
 import { InvitePlan, InviteSms } from '../models/Invite.model.js';
-import { respond } from '../services/churchBot.service.js';
+import { forgetConfig, respond } from '../services/churchBot.service.js';
+import { describeActions } from '../services/churchCommands.service.js';
+import { digitsOf } from '../services/churchPeople.js';
 import { io } from '../services/churchIo.js';
 import { cancelPlan, memberDigits } from '../services/churchInvite.service.js';
 import { cancelMessage, kindOf, pushNow } from '../services/churchPush.service.js';
@@ -37,11 +42,16 @@ const shapeGroup = (g) => ({
   about: g.about,
   reminders: { enabled: g.reminders.enabled, hour: g.reminders.hour, sameDayHour: g.reminders.sameDayHour, dayBefore: g.reminders.dayBefore, sameDay: g.reminders.sameDay, image: g.reminders.image, note: g.reminders.note },
   birthdays: { enabled: g.birthdays.enabled, hour: g.birthdays.hour, poster: g.birthdays.poster },
+  pausedUntil: g.pausedUntil && g.pausedUntil > new Date() ? g.pausedUntil.toISOString() : null,
 });
 
+const shapeRef = (r) => ({ name: r?.name || '', phone: r?.phone || '', jid: r?.jid || '' });
 const shapeConfig = (c) => ({
   enabled: c.enabled,
   churchName: c.churchName,
+  botName: c.botName || '',
+  people: (c.people || []).map((p) => ({ id: p.id, name: p.name, phone: p.phone, jid: p.jid, role: p.role })),
+  departments: (c.departments || []).map((d) => ({ id: d.id, name: d.name, covers: d.covers, contact: shapeRef(d.contact), accountable: shapeRef(d.accountable) })),
   about: c.about,
   groups: c.groups.map(shapeGroup),
   sms: { firstHour: c.sms.firstHour, dayBeforeHour: c.sms.dayBeforeHour, sameDayHour: c.sms.sameDayHour },
@@ -73,7 +83,33 @@ function groupFrom(g, old) {
       note: r.note === undefined ? or.note ?? '' : str(r.note, 300),
     },
     birthdays: { enabled: flag(b.enabled, ob.enabled ?? false), hour: hour(b.hour, ob.hour ?? 8), poster: flag(b.poster, ob.poster ?? true) },
+    pausedUntil: g.pausedUntil === null ? null : old?.pausedUntil ?? null, // the page can only switch a pause off; a pastor or the admin sets it in the group
   };
+}
+
+const JID = /^\d{5,20}(:\d+)?@(s\.whatsapp\.net|lid)$/;
+// Someone by WhatsApp number and/or the hidden id a group may show instead. Needs at least one of them.
+function refFrom(r) {
+  const phone = memberDigits(r?.phone) || '';
+  const jid = JID.test(String(r?.jid || '')) ? String(r.jid) : '';
+  return { name: str(r?.name, 80), phone, jid };
+}
+const hasWay = (r) => Boolean(r.phone || r.jid);
+
+function peopleFrom(list) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : [])
+    .map((p) => ({ id: str(p?.id, 60) || crypto.randomUUID(), role: p?.role === 'pastor' ? 'pastor' : 'admin', ...refFrom(p) }))
+    .filter((p) => hasWay(p) && !seen.has(p.phone || p.jid) && seen.add(p.phone || p.jid))
+    .slice(0, 12);
+}
+
+function departmentsFrom(list) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : [])
+    .map((d) => ({ id: str(d?.id, 60) || crypto.randomUUID(), name: str(d?.name, 60), covers: str(d?.covers, 400), contact: refFrom(d?.contact), accountable: refFrom(d?.accountable) }))
+    .filter((d) => d.name && !seen.has(d.name.toLowerCase()) && seen.add(d.name.toLowerCase()))
+    .slice(0, 20);
 }
 
 export async function updateSettings(req, res) {
@@ -82,6 +118,10 @@ export async function updateSettings(req, res) {
   if (b.enabled !== undefined) c.enabled = Boolean(b.enabled);
   if (b.churchName !== undefined) c.churchName = str(b.churchName, 80);
   if (b.about !== undefined) c.about = str(b.about, 6000);
+  const renamed = b.botName !== undefined && str(b.botName, 40) !== c.botName;
+  if (b.botName !== undefined) c.botName = str(b.botName, 40);
+  if (b.people !== undefined) c.people = peopleFrom(b.people);
+  if (b.departments !== undefined) c.departments = departmentsFrom(b.departments);
   if (Array.isArray(b.groups)) {
     const seen = new Set();
     c.groups = b.groups
@@ -95,7 +135,17 @@ export async function updateSettings(req, res) {
     c.sms.sameDayHour = hour(b.sms.sameDayHour, c.sms.sameDayHour, 19);
   }
   await c.save();
-  res.json(shapeConfig(c));
+  forgetConfig();
+  const out = shapeConfig(c);
+  // "Also use it as the WhatsApp name": best effort, and the page is told if WhatsApp said no.
+  if (b.syncProfileName === true && c.botName && (renamed || b.forceProfileName === true)) {
+    try {
+      await io.setProfileName(c.botName);
+    } catch (err) {
+      out.warning = `Saved, but I couldn’t change the WhatsApp profile name (${err.message}). You can change it on the phone: WhatsApp → Settings → Profile.`;
+    }
+  }
+  res.json(out);
 }
 
 // ---- services and events -------------------------------------------------------------------------------------------------------
@@ -226,8 +276,10 @@ export async function ask(req, res) {
   if (!text) throw bad('Type a message first.');
   const config = await getBotConfig();
   const group = req.body?.groupId ? findGroup(config, req.body.groupId) : null;
-  const r = await respond({ text, senderName: str(req.body?.name, 60) || req.user?.name || 'Member', group, dry: true });
-  const reply = r.action === 'invite' ? `${r.reply}\n\n(${r.everyone ? `In the group, if the sender is a group admin I would list the members I can text and ask for a yes` : `In the group I would now ask about names for ${r.contacts.length} number${r.contacts.length === 1 ? '' : 's'}`}${r.sendAt ? `, using the time asked for (admins only)` : ''}, then schedule texts for ${r.event.title}.)` : r.reply;
+  const role = ['pastor', 'admin'].includes(req.body?.as) ? req.body.as : 'member';
+  const r = await respond({ text, senderName: str(req.body?.name, 60) || req.user?.name || 'Member', group, role, dry: true });
+  const extra = r.action === 'command' ? `${r.reply ? '\n\n' : ''}(In the group the bot would: ${describeActions(r.actions)}.)` : r.action === 'teach' ? `\n\n(It would remember: “${r.note}”.)` : '';
+  const reply = r.action === 'invite' ? `${r.reply}\n\n(${r.everyone ? `In the group, if the sender is a group admin I would list the members I can text and ask for a yes` : `In the group I would now ask about names for ${r.contacts.length} number${r.contacts.length === 1 ? '' : 's'}`}${r.sendAt ? `, using the time asked for (admins only)` : ''}, then schedule texts for ${r.event.title}.)` : `${r.reply}${extra}`;
   res.json({ reply, action: r.action, birthday: r.birthday ?? null, image: r.image ? `data:image/png;base64,${r.image.toString('base64')}` : null });
 }
 
@@ -236,13 +288,52 @@ export async function ask(req, res) {
 export async function groupMembers(req, res) {
   const members = await io.members(req.params.groupId);
   const withNumber = members.filter((m) => m.phone);
-  const known = await ChurchMember.find({ key: { $in: withNumber.map((m) => m.phone) } }).select('key name').lean();
-  const names = new Map(known.map((k) => [k.key, k.name]));
+  const keyOf = (m) => (m.phone ? m.phone : `lid:${digitsOf(m.jid)}`);
+  const [known, seen] = await Promise.all([
+    ChurchMember.find({ key: { $in: withNumber.map((m) => m.phone) } }).select('key name').lean(),
+    BotPerson.find({ key: { $in: members.map(keyOf) } }).select('key name').lean(),
+  ]);
+  const names = new Map([...seen.map((k) => [k.key, k.name]), ...known.map((k) => [k.key, k.name])]);
   res.json({
     total: members.length,
-    hidden: members.length - withNumber.length, // members whose number WhatsApp doesn't show: they can still be tagged with "everyone"
-    members: withNumber.map((m) => ({ phone: m.phone, name: names.get(m.phone) || '', admin: m.admin })).sort((a, b) => (a.name || '~').localeCompare(b.name || '~') || a.phone.localeCompare(b.phone)),
+    hidden: members.length - withNumber.length, // members whose number WhatsApp doesn't show: they can still be tagged
+    // Everyone, so a pastor or contact can be chosen even when their number is hidden. `name` is what the bot has seen them called.
+    members: members
+      .map((m) => ({ jid: m.jid, phone: m.phone, name: names.get(keyOf(m)) || '', admin: m.admin }))
+      .sort((a, b) => (a.name || '~').localeCompare(b.name || '~') || (a.phone || '~').localeCompare(b.phone || '~')),
   });
+}
+
+// ---- what the leaders told the bot ---------------------------------------------------------------------------------------------
+
+const shapeNote = (n) => ({ id: String(n._id), text: n.text, role: n.role, byName: n.byName, active: n.active, createdAt: n.createdAt });
+
+export async function listNotes(req, res) {
+  res.json((await BotNote.find().sort({ createdAt: -1 }).limit(100).lean()).map(shapeNote));
+}
+
+export async function createNote(req, res) {
+  const text = str(req.body?.text, 400);
+  if (!text) throw bad('Write what the bot should remember.');
+  const note = await BotNote.create({ text, role: req.body?.role === 'pastor' ? 'pastor' : 'admin', byName: str(req.body?.byName, 80) || req.user?.name || '' });
+  res.status(201).json(shapeNote(note));
+}
+
+export async function updateNote(req, res) {
+  const patch = {};
+  if (req.body?.active !== undefined) patch.active = Boolean(req.body.active);
+  if (req.body?.text !== undefined) {
+    patch.text = str(req.body.text, 400);
+    if (!patch.text) throw bad('A note can’t be empty. Delete it instead.');
+  }
+  const n = await BotNote.findByIdAndUpdate(id(req), patch, { new: true });
+  if (!n) throw bad('Not found.', 404);
+  res.json(shapeNote(n));
+}
+
+export async function deleteNote(req, res) {
+  if (!(await BotNote.findByIdAndDelete(id(req)))) throw bad('Not found.', 404);
+  res.json({ ok: true });
 }
 
 // ---- pushing messages to a group -----------------------------------------------------------------------------------------------

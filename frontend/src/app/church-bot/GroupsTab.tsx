@@ -100,6 +100,14 @@ function GroupCard({ group: g, size, open, onToggle, onChange, onRemove, canList
 
       {open && (
         <div className="mt-5 space-y-5 border-t border-neutral-100 pt-5">
+          {g.pausedUntil && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <span>Automatic reminders are on hold here until {new Date(g.pausedUntil).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} (a pastor or the admin asked).</span>
+              <button type="button" onClick={() => onChange({ pausedUntil: null })} className="font-semibold text-amber-900 underline">
+                Resume now
+              </button>
+            </div>
+          )}
           <Toggle on={g.enabled} onChange={(v) => onChange({ enabled: v })} label="Answer when tagged here" hint="Off keeps it quiet in this group (reminders and wishes below still follow their own switches)." />
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-neutral-600">How should it talk in this group?</span>
@@ -175,15 +183,15 @@ function Members({ groupId }: { groupId: string }) {
           ) : (
             <>
               <p className="mb-2 text-xs text-neutral-500">
-                {members.data.total} members{members.data.hidden ? `, ${members.data.hidden} whose number WhatsApp doesn’t show (they are still tagged by “everyone”)` : ""}.
+                {members.data.total} members{members.data.hidden ? `, ${members.data.hidden} whose number WhatsApp doesn’t show (they are still tagged by “everyone”, and show by name once they have written in the group)` : ""}.
               </p>
               <input value={q} onChange={(e) => setQ(e.target.value)} className={`${input} mb-2`} placeholder="Search a number or name" />
               <div className="max-h-56 space-y-0.5 overflow-y-auto rounded-xl border border-neutral-200 p-1.5">
                 {list.length === 0 && <p className="px-2 py-1 text-sm text-neutral-500">Nobody matches.</p>}
                 {list.map((m) => (
-                  <p key={m.phone} className="flex items-center gap-2 rounded-lg px-2 py-1 text-sm">
-                    <span className="min-w-0 flex-1 truncate text-neutral-900">{m.name || showNumber(m.phone)}</span>
-                    {m.name && <span className="text-xs text-neutral-500">{showNumber(m.phone)}</span>}
+                  <p key={m.jid} className="flex items-center gap-2 rounded-lg px-2 py-1 text-sm">
+                    <span className="min-w-0 flex-1 truncate text-neutral-900">{m.name || (m.phone ? showNumber(m.phone) : "Number hidden")}</span>
+                    {m.name && <span className="text-xs text-neutral-500">{m.phone ? showNumber(m.phone) : "number hidden"}</span>}
                     {m.admin && <span className="rounded bg-neutral-100 px-1.5 text-[10px] font-semibold text-neutral-500">admin</span>}
                   </p>
                 ))}

@@ -12,11 +12,13 @@ import { GroupsTab } from "./GroupsTab";
 import { InvitesTab } from "./InvitesTab";
 import { MessagesTab } from "./MessagesTab";
 import { SetupTab } from "./SetupTab";
+import { TeamTab } from "./TeamTab";
 import { ErrorNote, noPersist, primary, type SettingsCtx } from "./ui";
 
 const TABS = [
   { id: "setup", label: "Setup" },
   { id: "groups", label: "Groups" },
+  { id: "team", label: "People & topics" },
   { id: "events", label: "Services & events" },
   { id: "messages", label: "Messages" },
   { id: "invites", label: "Invites by SMS" },
@@ -24,7 +26,7 @@ const TABS = [
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 // Tabs whose fields are part of the bot's settings and are saved together.
-const SETTINGS_TABS: TabId[] = ["setup", "groups", "invites"];
+const SETTINGS_TABS: TabId[] = ["setup", "groups", "team", "invites"];
 
 export default function ChurchBotPage() {
   const { user } = useAuth();
@@ -41,13 +43,17 @@ export default function ChurchBotPage() {
 
   // Edits are kept here until saved; until then the page shows what is saved.
   const [form, setForm] = useState<BotSettings | null>(null);
+  const [syncName, setSyncName] = useState(false);
+  const [warning, setWarning] = useState("");
   const shown = form ?? settings.data ?? null;
   const dirty = form !== null;
   const save = useMutation({
-    mutationFn: (s: BotSettings) => saveBotSettings(s),
+    mutationFn: (s: BotSettings) => saveBotSettings({ ...s, syncProfileName: syncName }),
     onSuccess: (s) => {
-      qc.setQueryData(["bot", "settings"], s);
+      setWarning(s.warning ?? "");
+      qc.setQueryData(["bot", "settings"], { ...s, warning: undefined });
       setForm(null);
+      setSyncName(false);
     },
   });
 
@@ -56,6 +62,8 @@ export default function ChurchBotPage() {
     ? {
         shown,
         connected,
+        syncName,
+        setSyncName,
         edit: (patch) => setForm({ ...shown, ...patch }),
         editGroup: (id: string, patch: Partial<BotGroup>) => setForm({ ...shown, groups: shown.groups.map((g) => (g.id === id ? { ...g, ...patch } : g)) }),
       }
@@ -68,7 +76,7 @@ export default function ChurchBotPage() {
           <Bot size={22} className="text-orange-600" /> Church bot
         </h1>
         <p className="mt-1 max-w-2xl text-sm text-neutral-500">
-          An admin assistant on the church’s WhatsApp number. Tag it in a group and it answers about services and events, understands voice notes and photos, makes “I’ll be attending” posters and remembers birthdays. It also posts reminders by itself, texts invitations, and pushes your messages to groups. It ignores everything it isn’t tagged in.
+          An admin assistant on the church’s WhatsApp number. Tag it in a group and it answers about services and events, understands voice notes and photos, makes “I’ll be attending” posters and remembers birthdays. It knows who your pastors and admin are, follows instructions from them, and brings the right person in when it can’t answer. It also posts reminders by itself, texts invitations, and pushes your messages to groups. It only speaks when tagged or replied to.
         </p>
       </div>
 
@@ -88,6 +96,7 @@ export default function ChurchBotPage() {
         <>
           {tab === "setup" && <SetupTab ctx={ctx} wa={wa.data} />}
           {tab === "groups" && <GroupsTab ctx={ctx} />}
+          {tab === "team" && <TeamTab ctx={ctx} />}
           {tab === "events" && <EventsTab groups={ctx.shown.groups} />}
           {tab === "messages" && <MessagesTab ctx={ctx} />}
           {tab === "invites" && <InvitesTab ctx={ctx} />}
@@ -104,6 +113,7 @@ export default function ChurchBotPage() {
                 </button>
               )}
               <ErrorNote>{save.error?.message}</ErrorNote>
+              {warning && !dirty && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{warning}</p>}
             </div>
           )}
         </>

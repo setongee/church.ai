@@ -53,6 +53,7 @@ export const blankGroup = (id: string, name: string): BotGroup => ({
   about: "",
   reminders: { enabled: false, hour: 18, sameDayHour: 7, dayBefore: true, sameDay: true, image: true, note: "" },
   birthdays: { enabled: false, hour: 8, poster: true },
+  pausedUntil: null,
 });
 
 // What the settings tabs share: the saved settings, the unsaved edits, and a way to change them.
@@ -61,4 +62,7 @@ export interface SettingsCtx {
   edit: (patch: Partial<BotSettings>) => void;
   editGroup: (id: string, patch: Partial<BotGroup>) => void;
   connected: boolean;
+  // "Also use the name as the WhatsApp profile name" is a choice made when saving.
+  syncName: boolean;
+  setSyncName: (v: boolean) => void;
 }
