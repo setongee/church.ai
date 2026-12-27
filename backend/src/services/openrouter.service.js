@@ -7,7 +7,8 @@ let lastFailure = null;
 export function aiIssue() {
   if (!lastFailure || Date.now() - lastFailure.at > 15_000) return null;
   // 402/403: out of credit or over the key's limit. 429: the model's provider is rate-limiting right now (try again shortly).
-  return lastFailure.status === 402 || lastFailure.status === 403 ? 'credits' : lastFailure.status === 429 ? 'busy' : 'unavailable';
+  // 404: OpenRouter no longer serves the model that was asked for (a retired model: someone needs to choose another one).
+  return lastFailure.status === 402 || lastFailure.status === 403 ? 'credits' : lastFailure.status === 429 ? 'busy' : lastFailure.status === 404 ? 'model' : 'unavailable';
 }
 
 // The last top-level {...} object in `text` that is valid JSON (null if none).
@@ -43,7 +44,7 @@ function lastJsonObject(text) {
 }
 
 // `images` is an optional list of data: URLs the model should look at together with `user`.
-async function callOpenRouterJSON({ system, user, maxTokens = 500, temperature = 0.4, model = env.openrouterModel, images = [] }) {
+async function callOpenRouterJSON({ system, user, maxTokens = 500, temperature = 0.4, model = env.openrouterModel, images = [], _retired = false }) {
   if (!env.openrouterApiKey) {
     console.warn('[openrouter] missing OPENROUTER_API_KEY, skipping LLM call');
     return null;
@@ -72,7 +73,13 @@ async function callOpenRouterJSON({ system, user, maxTokens = 500, temperature =
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     console.error(`[openrouter] request failed ${res.status}: ${body}`);
-    lastFailure = { status: res.status, at: Date.now() };
+    // (a model name OpenRouter doesn't know answers 400 "not a valid model"; a retired one answers 404)
+    lastFailure = { status: res.status === 400 && /model/i.test(body) ? 404 : res.status, at: Date.now() };
+    // A retired model answers 404. Rather than leave the feature dead until someone changes a setting, try the everyday model once.
+    if (res.status === 404 && !_retired && model !== env.openrouterModel) {
+      console.error(`[openrouter] the model "${model}" is gone from OpenRouter: using "${env.openrouterModel}" instead. Set a current model in the environment (see https://openrouter.ai/models).`);
+      return callOpenRouterJSON({ system, user, maxTokens, temperature, model: env.openrouterModel, images, _retired: true });
+    }
     return null;
   }
 

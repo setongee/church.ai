@@ -198,8 +198,8 @@ export function SchedulePanel({ schedule, onStage, onLive, onMove, onRemove, onP
             className={`group rounded-xl border bg-white transition ${tint ? "rounded-l-none" : ""} ${on ? "border-orange-300 ring-2 ring-orange-500/10" : "border-neutral-100 hover:border-neutral-200"} ${over === idx && drag !== null && drag !== idx ? "border-t-4 border-t-orange-400" : ""} ${drag === idx ? "opacity-40" : ""}`}
           >
             <div className="flex items-center gap-2 pr-2">
-              <GripVertical size={16} className="ml-2 shrink-0 cursor-grab text-neutral-300 group-hover:text-neutral-400" />
-              <button onClick={() => pick(it, on ? pos!.slide : 0)} onDoubleClick={() => (it.type === "template" ? onTrigger(it) : it.slides[0] && onLive(it.slides[on ? pos!.slide : 0]))} className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left">
+              <GripVertical size={16} className="ml-2 shrink-0 cursor-grab text-neutral-300 group-hover:text-neutral-400 max-lg:hidden" />
+              <button onClick={() => pick(it, on ? pos!.slide : 0)} onDoubleClick={() => (it.type === "template" ? onTrigger(it) : it.slides[0] && onLive(it.slides[on ? pos!.slide : 0]))} className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left max-lg:pl-3">
                 <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${on ? "bg-orange-50 text-orange-600" : "bg-neutral-100 text-neutral-500"}`}>
                   <Icon size={16} />
                 </span>
@@ -244,7 +244,7 @@ export function SchedulePanel({ schedule, onStage, onLive, onMove, onRemove, onP
                   onChange={(e) => onAssign(it._id, e.target.value)}
                   aria-label="Move to session"
                   title="Move to a session"
-                  className="max-w-28 shrink-0 rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-xs text-neutral-600 opacity-0 transition focus:opacity-100 group-hover:opacity-100"
+                  className="max-w-28 shrink-0 rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-xs text-neutral-600 opacity-0 transition focus:opacity-100 group-hover:opacity-100 max-lg:hidden"
                 >
                   <option value="">No session</option>
                   {sessions.map((x) => (
@@ -252,7 +252,20 @@ export function SchedulePanel({ schedule, onStage, onLive, onMove, onRemove, onP
                   ))}
                 </select>
               )}
-              <button onClick={() => onRemove(it._id)} aria-label="Remove from schedule" className="rounded-md p-1.5 text-neutral-300 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100">
+              {/* phones: one tap puts it live (the desktop double-clicks), and the remove button is always there */}
+              {it.type !== "template" && it.type !== "slideshow" && it.slides[0] && (
+                <button
+                  onClick={() => {
+                    pick(it, 0);
+                    onLive(it.slides[0]);
+                  }}
+                  aria-label={`Go live: ${it.title || "Untitled"}`}
+                  className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-orange-600 text-[#ffffff] active:bg-orange-700 lg:hidden"
+                >
+                  <Play size={16} fill="currentColor" />
+                </button>
+              )}
+              <button onClick={() => onRemove(it._id)} aria-label="Remove from schedule" className="rounded-md p-1.5 text-neutral-300 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 max-lg:grid max-lg:h-11 max-lg:w-9 max-lg:place-items-center max-lg:opacity-100">
                 <X size={15} />
               </button>
             </div>

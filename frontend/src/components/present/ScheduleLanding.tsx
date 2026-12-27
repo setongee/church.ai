@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { CalendarDays, Clock, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { createSchedule, deleteSchedule, getSchedule, listSchedules, startPresentSession, type PresentSession, type ScheduleSummary } from "@/lib/present";
 import { btnGhost, btnPrimary, Empty, Field, inputCls, Modal } from "./ui";
@@ -15,7 +15,7 @@ const defaultName = () => `Service — ${new Date().toLocaleDateString(undefined
 
 // Where Present starts. You can't reach the controller until a service is running, and a service always
 // begins from a schedule: one you made before, or a new one (optionally copied from an old one).
-export function ScheduleLanding({ onStarted }: { onStarted: (s: PresentSession) => void }) {
+export function ScheduleLanding({ onStarted, trailing, banner }: { onStarted: (s: PresentSession) => void; trailing?: ReactNode; banner?: ReactNode }) {
   const [schedules, setSchedules] = useState<ScheduleSummary[] | null>(null);
   const [name, setName] = useState(defaultName);
   const [copyFrom, setCopyFrom] = useState("");
@@ -78,18 +78,23 @@ export function ScheduleLanding({ onStarted }: { onStarted: (s: PresentSession) 
             <p className="text-sm text-neutral-500">Start a service with a schedule — pick one you’ve used before, or make a new one.</p>
           </div>
         </div>
-        <button
-          onClick={() => {
-            setName(defaultName());
-            setCopyFrom("");
-            setError("");
-            setCreating(true);
-          }}
-          className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2.5 text-sm font-semibold text-[#ffffff] hover:bg-orange-700"
-        >
-          <Plus size={16} /> New schedule
-        </button>
+        <div className="flex items-center gap-2">
+          {trailing}
+          <button
+            onClick={() => {
+              setName(defaultName());
+              setCopyFrom("");
+              setError("");
+              setCreating(true);
+            }}
+            className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2.5 text-sm font-semibold text-[#ffffff] hover:bg-orange-700"
+          >
+            <Plus size={16} /> New schedule
+          </button>
+        </div>
       </div>
+
+      {banner && <div className="mt-5 space-y-2">{banner}</div>}
 
       {error && !creating && <p className="mt-5 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
 

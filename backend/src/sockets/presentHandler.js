@@ -1,6 +1,9 @@
 import { cleanSections, cleanSlide, cleanSplit } from '../controllers/schedule.controller.js';
-import crypto from 'node:crypto';
 import { recordActivity } from '../services/activity.service.js';
+import { ctrlRoomName, effectiveOutId, isDeviceId, outRoomName, outputIdFor, setLinkIo } from '../services/presentLink.service.js';
+import { createRemote } from './presentRemote.js';
+
+export { isDeviceId, outputIdFor };
 
 // An alert banner from the controller: its messages and style, cleaned.
 const FX = new Set(['slide-up', 'slide-down', 'fade', 'pop', 'scroll']);
@@ -51,16 +54,11 @@ function describeSlide(s) {
 // Every device that runs Present gets its own display state, its own output screens and its own show timers - nothing
 // is shared between devices, so nobody on another device or account (an admin included) can end the service, take it
 // offline, or change what is on screen. A controller is identified by a secret device id its browser keeps (sent in
-// the socket handshake) and can only ever address the room made from that id. Output screens find their controller
+// the socket handshake) and can only ever address the room made from that id - unless that presenter has approved a remote (see
+// presentRemote.js), in which case the remote's device is mapped to it until either side ends it. Output screens find their controller
 // through a public output id that is a one-way hash of the device id, so opening an output never reveals the key and
 // can only watch, never control. The server holds each device's current state so an output that opens or reconnects
 // mid-service immediately shows what the congregation should be seeing.
-const DEVICE_RE = /^[A-Za-z0-9_-]{16,80}$/;
-export const isDeviceId = (v) => DEVICE_RE.test(String(v ?? ''));
-export const outputIdFor = (deviceId) => crypto.createHash('sha256').update(`present-out:${deviceId}`).digest('hex').slice(0, 24);
-const ctrlRoomName = (outId) => `present-ctrl:${outId}`;
-const outRoomName = (outId) => `present-out:${outId}`;
-
 const DEFAULT_STATE = {
   rev: 0,
   mode: 'clear', // live | clear | black | logo
@@ -83,7 +81,8 @@ const rooms = new Map();
 function getRoom(outId) {
   let r = rooms.get(outId);
   if (!r) {
-    r = { outId, state: { ...DEFAULT_STATE }, showSlides: [], showTimer: null, outputs: new Set(), touched: Date.now() };
+    // hosts: the controllers that have Present open here (socket id -> who); allow: whether other presenters may ask to control it
+    r = { outId, state: { ...DEFAULT_STATE }, showSlides: [], showTimer: null, outputs: new Set(), hosts: new Map(), allow: true, hostGoneAt: 0, touched: Date.now() };
     rooms.set(outId, r);
   }
   r.touched = Date.now();
@@ -104,6 +103,8 @@ function stopShow(room) {
 }
 
 export function registerPresentHandlers(io) {
+  setLinkIo(io);
+  const remote = createRemote(io, { rooms });
   // Tell everyone connected to this device's presenter: its controller tabs and its output screens.
   const emit = (room) => {
     room.state = { ...room.state, rev: room.state.rev + 1 };
@@ -160,7 +161,9 @@ export function registerPresentHandlers(io) {
     let lastLogged = 0;
     // Only a signed-in presenter (or admin) on a known device may drive a presenter - and only its own.
     const canControl = () => Boolean(socket.data.authed && socket.data.deviceId && (socket.data.admin || socket.data.roles?.includes('presenter')));
-    const own = () => (canControl() ? getRoom(outputIdFor(socket.data.deviceId)) : null);
+    // The presenter this device drives: its own, or the host's while it is a remote.
+    const own = () => (canControl() ? getRoom(effectiveOutId(socket.data.deviceId)) : null);
+    remote.register(socket);
 
     // A controller joins its own device's presenter; an output screen joins the one named in its link ({ out }).
     socket.on('present:join', (a, b) => {
@@ -177,7 +180,8 @@ export function registerPresentHandlers(io) {
       const room = own();
       if (!room) return reply(null);
       socket.join(ctrlRoomName(room.outId));
-      reply(room.state, room.outId);
+      remote.onJoin(socket, room, opts);
+      reply(room.state, room.outId, remote.meta(socket, room));
     });
 
     socket.on('present:output', () => {

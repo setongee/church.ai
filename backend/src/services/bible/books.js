@@ -1,3 +1,5 @@
+import { makeReferenceParser } from './reference.js';
+
 // The 66 canonical books: display name, the ids OSIS/USFX use, and the abbreviations people type.
 // Index in this list + 1 is the book number every parsed Bible is keyed by.
 const BOOKS = [
@@ -86,28 +88,9 @@ BOOKS.forEach(([name, osis, usfx, aliases], i) => {
 export const bookFromId = (id) => byId.get(String(id).toLowerCase()) || 0;
 export const bookName = (n) => BOOKS[n - 1]?.[0] || '';
 
-// "Jn 3:16", "1 cor 13:4-7", "Ps 23", "Romans 8:28-30,32" -> { book, chapter, verses } where
-// verses is null for a whole chapter. Returns null when the text isn't a reference.
-export function parseReference(input) {
-  const m = /^\s*((?:[1-3]\s*)?[a-z][a-z .]*?)\s*(\d+)?(?:\s*[:.]\s*([\d,\s\-–—]+))?\s*$/i.exec(String(input || ''));
-  if (!m) return null;
-  const book = byAlias.get(norm(m[1]));
-  if (!book) return null;
-  const chapter = m[2] ? parseInt(m[2], 10) : 1;
-  let verses = null;
-  if (m[3]) {
-    verses = [];
-    for (const part of m[3].split(',')) {
-      const r = /^\s*(\d+)\s*(?:[-–—]\s*(\d+))?\s*$/.exec(part);
-      if (!r) continue;
-      const a = parseInt(r[1], 10);
-      const b = r[2] ? parseInt(r[2], 10) : a;
-      for (let v = a; v <= Math.min(b, a + 200); v++) verses.push(v);
-    }
-    if (!verses.length) verses = null;
-  }
-  return { book, chapter, verses };
-}
+// "Jn 3:16", "daniel 3 2", "dan 3 vs 2", "1 cor 13 4-7", "psalm 23" -> { book, chapter, verses } where verses is null for a whole
+// chapter (see reference.js for everything it understands). Returns null when the text isn't a reference.
+export const parseReference = makeReferenceParser({ names: BOOKS.map(([name]) => name), aliases: byAlias });
 
 // A book from its written name or abbreviation ("Genesis", "1 Cor", "Psalm"), or 0 if unknown.
 export const bookFromName = (name) => byAlias.get(norm(name)) || 0;

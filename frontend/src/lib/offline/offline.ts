@@ -13,6 +13,7 @@ import { localBooks, localChapter, localFind, localSmart, BOOK_LIST, type BibleC
 import { parseBible } from "./bibleParse";
 import { offlineModeActive } from "../offlineMode";
 import { idbDel, idbGet, idbSet } from "./idb";
+import { downloadSemantic } from "./semantic";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 export const MEDIA_CACHE = "fafc-media";
@@ -173,6 +174,13 @@ export function syncAll(): Promise<void> {
         await idbSet(`bible:${b.id}`, full.chapters);
         await idbSet(`bible-stamp:${b.id}`, stamp);
         bibles.delete(b.id);
+      }
+
+      // The on-device search model (about 50 MB), unless this connection is metered: that one is downloaded on purpose (Present > Bibles).
+      const conn = (navigator as Navigator & { connection?: { saveData?: boolean; type?: string } }).connection;
+      if (!conn?.saveData && conn?.type !== "cellular") {
+        setStatus({ progress: "Saving the on-device search model…" });
+        await downloadSemantic(); // never throws: if it can't, the offline copy is saved without it
       }
 
       const files = await cacheFiles([...media.map((m) => m.url).filter((u) => !u.startsWith("local://")), ...refs.flatMap(uploadsIn)], "Saving backgrounds and media");

@@ -41,29 +41,11 @@ const titleCase = (s) => s.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperC
 
 const normalizeName = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-// Raw text -> { title, author, lyrics } in the format the Songs panel uses: blank line between
-// slides, "[Chorus]" on its own line to name a slide.
-export function parseSong(text, filename) {
-  let lines = text.replace(/\r\n?/g, '\n').replace(/ /g, ' ').split('\n').map((l) => l.replace(/\s+$/g, ''));
-
-  const meta = { title: '', author: '' };
-  // "Title: …" / "Author: …" lines at the top (a "Key: …" line is removed too).
-  while (lines.length) {
-    const first = lines.findIndex((l) => l.trim());
-    if (first === -1) break;
-    const m = /^(title|song|author|by|writer|writers|artist|composer|key)\s*[:\-–]\s*(.+)$/i.exec(lines[first].trim());
-    if (!m || first > 6) break;
-    const k = m[1].toLowerCase();
-    if (k !== 'key') {
-      const field = k === 'title' || k === 'song' ? 'title' : 'author';
-      if (!meta[field]) meta[field] = m[2].trim();
-    } // a "Key:" line is dropped - songs don't store a key
-    lines.splice(first, 1);
-  }
-
-  const base = path.basename(filename || 'Untitled', path.extname(filename || '')).replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const title = meta.title || base || 'Untitled song';
-
+// Lines of lyrics -> the format the Songs panel uses: a first line that only repeats the song's name is dropped, bare section names
+// ("Verse 1", "CHORUS", "Chorus:") become "[Verse 1]" labels, there is never more than one blank line in a row, and one solid block is
+// broken into slides of four lines. Shared by the file import and the EasyWorship import.
+export function normalizeLyrics(inputLines, title) {
+  let lines = [...inputLines];
   // A first line that just repeats the song's name isn't a lyric.
   const firstIdx = lines.findIndex((l) => l.trim());
   if (firstIdx !== -1 && normalizeName(lines[firstIdx]) === normalizeName(title)) lines.splice(firstIdx, 1);
@@ -87,5 +69,31 @@ export function parseSong(text, filename) {
       lyrics = chunks.join('\n\n');
     }
   }
+  return lyrics;
+}
+
+// Raw text -> { title, author, lyrics } in the format the Songs panel uses: blank line between
+// slides, "[Chorus]" on its own line to name a slide.
+export function parseSong(text, filename) {
+  let lines = text.replace(/\r\n?/g, '\n').replace(/ /g, ' ').split('\n').map((l) => l.replace(/\s+$/g, ''));
+
+  const meta = { title: '', author: '' };
+  // "Title: …" / "Author: …" lines at the top (a "Key: …" line is removed too).
+  while (lines.length) {
+    const first = lines.findIndex((l) => l.trim());
+    if (first === -1) break;
+    const m = /^(title|song|author|by|writer|writers|artist|composer|key)\s*[:\-–]\s*(.+)$/i.exec(lines[first].trim());
+    if (!m || first > 6) break;
+    const k = m[1].toLowerCase();
+    if (k !== 'key') {
+      const field = k === 'title' || k === 'song' ? 'title' : 'author';
+      if (!meta[field]) meta[field] = m[2].trim();
+    } // a "Key:" line is dropped - songs don't store a key
+    lines.splice(first, 1);
+  }
+
+  const base = path.basename(filename || 'Untitled', path.extname(filename || '')).replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const title = meta.title || base || 'Untitled song';
+  const lyrics = normalizeLyrics(lines, title);
   return { title: title.slice(0, 200), author: meta.author.slice(0, 200), lyrics };
 }

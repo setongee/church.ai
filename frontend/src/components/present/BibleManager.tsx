@@ -1,12 +1,57 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Download, FileUp, Loader2, Trash2 } from "lucide-react";
+import { Check, Download, FileUp, Loader2, Sparkles, Trash2 } from "lucide-react";
 import { downloadBible, importBible, listBibles, removeBible, type BibleMeta } from "@/lib/present";
 import { useAuth } from "@/components/AuthProvider";
+import { downloadSemantic, removeSemantic, useSemanticStatus } from "@/lib/offline/semantic";
 import { btnGhost, btnPrimary, Field, inputCls, Modal } from "./ui";
 
 const LANGS: Record<string, string> = { en: "English", es: "Spanish", pt: "Portuguese", fr: "French", de: "German", it: "Italian", ru: "Russian", sw: "Swahili", zh: "Chinese", tl: "Tagalog" };
+
+// The on-device search model: saved once, then Bible search understands meaning with no internet.
+function SemanticCard() {
+  const m = useSemanticStatus();
+  const mb = Math.round((m.total || 50_168_903) / 1e6);
+  const pct = m.total ? Math.min(100, Math.round((m.done / m.total) * 100)) : 0;
+  return (
+    <div className="mt-5 rounded-xl border border-neutral-100 p-4">
+      <p className="flex items-center gap-2 text-sm font-semibold text-neutral-900">
+        <Sparkles size={15} className="text-sky-600" /> Search by meaning, on this device
+      </p>
+      <p className="mt-1 text-xs text-neutral-500">
+        A small search model (about {mb} MB) saved on this computer. It finds a verse from your own words, like “woman with the issue of blood” or “do not be anxious”, and works with no internet. Typing a reference such as “daniel 3 2” never needs it.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+        {m.state === "unsupported" && <span className="text-neutral-500">This browser can’t run it.</span>}
+        {m.state === "checking" && <Loader2 size={15} className="animate-spin text-neutral-400" />}
+        {(m.state === "none" || m.state === "error") && (
+          <>
+            <button onClick={() => void downloadSemantic()} className={btnGhost}>
+              <Download size={15} /> {m.state === "error" ? "Try again" : `Download (${mb} MB)`}
+            </button>
+            {m.state === "error" && <span className="text-red-700">{m.error}</span>}
+          </>
+        )}
+        {m.state === "downloading" && (
+          <span className="flex min-w-48 flex-1 items-center gap-3 text-sky-800">
+            <Loader2 size={15} className="animate-spin" /> Downloading… {pct}%
+          </span>
+        )}
+        {m.state === "ready" && (
+          <>
+            <span className="flex items-center gap-1.5 font-medium text-green-700">
+              <Check size={15} /> Saved on this device
+            </span>
+            <button onClick={() => confirm("Remove the search model from this device? You can download it again later.") && void removeSemantic()} className="text-xs font-medium text-neutral-500 hover:text-red-600">
+              Remove
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 
 // Download free translations on demand, remove ones you don't need, or import your own XML.
 export function BibleManager({ onClose, onChanged }: { onClose: () => void; onChanged: (installed: BibleMeta[], addedId?: string) => void }) {
@@ -166,6 +211,7 @@ export function BibleManager({ onClose, onChanged }: { onClose: () => void; onCh
           </div>
         </div>
       )}
+      <SemanticCard />
     </Modal>
   );
 }

@@ -3,6 +3,8 @@ import { getSocket } from "./socket";
 import { authHeaders, handleUnauthorized } from "./auth";
 import { afterMutation } from "./cache";
 import { getDeviceId } from "./deviceId";
+import { applyRemoteMeta } from "./remote";
+import { nearbyRemoteActive, nearbySend, onNearbyState, publishState, setHostHandlers, type ShowCmd } from "./nearby";
 import { draftEnabled, draftRequest, localUrl, PASS, stageForOutput } from "./draft";
 import { importBibleLocal, isLocalBible, isNetworkError, MISS, offlineGet, offlineRemember, removeBibleLocal, withLocalBibles } from "./offline/offline";
 import { offlineModeActive } from "./offlineMode";
@@ -292,10 +294,12 @@ function openLocal(id: string | null) {
 }
 // The controller's video buttons and "Go offline": the server relays them, and the local link covers an outage.
 export const presentVideo = (action: string) => {
+  if (nearbyRemoteActive()) return nearbySend({ t: "video", action }); // controlling a nearby host: it plays the video
   getSocket().emit("present:video", { action });
   localCh?.postMessage({ t: "video", action });
 };
 export const presentClose = () => {
+  if (nearbyRemoteActive()) return nearbySend({ t: "close" });
   getSocket().emit("present:close");
   localCh?.postMessage({ t: "close" });
 };
@@ -337,6 +341,7 @@ export function usePresentState(opts?: { output?: boolean }) {
   useEffect(() => {
     if (isOutput) return;
     const t = setTimeout(() => {
+      if (nearbyRemoteActive()) return; // not this device's own screen
       try {
         localStorage.setItem(STATE_KEY, JSON.stringify(state));
       } catch {}
@@ -351,8 +356,9 @@ export function usePresentState(opts?: { output?: boolean }) {
     const join = () => {
       setConnected(true);
       // A controller drives its own device's presenter; an output screen watches the one its link names.
-      socket.emit("present:join", isOutput ? { out: link } : {}, (s: PresentState | null, id?: string) => {
-        if (s) setState(s);
+      socket.emit("present:join", isOutput ? { out: link } : {}, (s: PresentState | null, id?: string, meta?: Parameters<typeof applyRemoteMeta>[0]) => {
+        if (s && !nearbyRemoteActive()) setState(s);
+        if (!isOutput) applyRemoteMeta(meta); // whether this device is driving someone else's presenter
         if (id) {
           setOutputId(id);
           try {
@@ -362,17 +368,22 @@ export function usePresentState(opts?: { output?: boolean }) {
       });
       if (isOutput) socket.emit("present:output"); // this window is a screen, not a controller
     };
-    const onState = (s: PresentState) => setState(s);
+    const onState = (s: PresentState) => {
+      if (!nearbyRemoteActive()) setState(s); // controlling a nearby host: its state is the one that counts
+    };
     const onDown = () => setConnected(false);
     socket.on("connect", join);
     socket.on("disconnect", onDown);
     socket.on("present:state", onState);
+    // Moving onto (or off) another presenter's screen: take its state.
+    if (!isOutput) socket.on("present:remote:changed", join);
     if (socket.connected) join();
     else socket.connect();
     return () => {
       socket.off("connect", join);
       socket.off("disconnect", onDown);
       socket.off("present:state", onState);
+      socket.off("present:remote:changed", join);
     };
   }, [isOutput]);
 
@@ -420,8 +431,12 @@ export function usePresentState(opts?: { output?: boolean }) {
     };
   }, [isOutput, outputId]);
   useEffect(() => {
-    if (!isOutput) openLocal(outputId)?.postMessage({ t: "state", s: state });
+    if (isOutput || nearbyRemoteActive()) return;
+    openLocal(outputId)?.postMessage({ t: "state", s: state });
+    publishState(state); // devices controlling this one nearby (no server) are told too
   }, [state, outputId, isOutput]);
+  // Controlling a nearby host: what it has on screen arrives over the direct link.
+  useEffect(() => (isOutput ? undefined : onNearbyState(setState)), [isOutput]);
 
   const patch = useCallback((p: PresentPatch) => {
     // Putting something else on screen ends a slide show running in this window (the server does the same for its own).
@@ -434,8 +449,16 @@ export function usePresentState(opts?: { output?: boolean }) {
   useEffect(() => {
     if (isOutput) return;
     runnerPatch = patch;
+    // What a nearby remote sends lands here, exactly like a click on this controller.
+    setHostHandlers({
+      patch,
+      show: (cmd) => (cmd.action === "start" ? playShow(cmd.slides, { seconds: cmd.seconds, loop: cmd.loop, name: cmd.name }) : showCommand(cmd.action)),
+      video: presentVideo,
+      close: presentClose,
+    });
     return () => {
       if (runnerPatch === patch) runnerPatch = null;
+      setHostHandlers(null);
     };
   }, [patch, isOutput]);
 
@@ -446,6 +469,12 @@ export function usePresentState(opts?: { output?: boolean }) {
 // machine can show it) and the screen is given that address; nothing is held up when there are no such pictures.
 let screenQueue: Promise<unknown> = Promise.resolve();
 function emitToScreen(event: string, payload: unknown) {
+  // Controlling a nearby host: straight to it (a picture made here travels with the message, so nothing is parked on a server).
+  if (nearbyRemoteActive()) {
+    if (event === "present:patch") nearbySend({ t: "patch", p: payload as PresentPatch });
+    else if (event === "present:show") nearbySend({ t: "show", cmd: payload as ShowCmd });
+    return;
+  }
   screenQueue = screenQueue
     .then(() => stageForOutput(payload))
     .catch(() => payload) // couldn't park a picture: still send the rest
@@ -592,7 +621,7 @@ export type SmartResult =
       type: "smart";
       suggestions: ScriptureSuggestion[];
       ai: boolean;
-      aiIssue?: "credits" | "unavailable" | null; // why the AI part was skipped
+      aiIssue?: "credits" | "unavailable" | "model" | null; // why the AI part was skipped
       keyword: { total: number; results: { book: number; chapter: number; bookName: string; verse: number; text: string }[] };
     };
 export const bibleSmart = (id: string, q: string) => req<SmartResult>(`/bibles/${id}/smart?q=${encodeURIComponent(q)}`);
@@ -636,6 +665,38 @@ export function importSongs(file: File, title: string, author: string) {
   form.append("title", title);
   form.append("author", author);
   return req<SongImportResult>("/songs/import", { method: "POST", body: form });
+}
+// Songs from an EasyWorship library (its Songs.db and SongWords.db files). Without `apply` it only lists what is in the files and what
+// would happen to each song; with it the new songs are added, except the EasyWorship song numbers in `skip`.
+export type EwStatus = "new" | "exists" | "same" | "empty";
+export interface EwSong {
+  ewId: number;
+  title: string;
+  author: string;
+  copyright: string;
+  status: EwStatus;
+  slides: number;
+  preview: string;
+}
+export interface EwCounts {
+  total: number;
+  new: number;
+  exists: number;
+  same: number;
+  empty: number;
+}
+export function easyWorshipPreview(songs: File, words: File) {
+  const form = new FormData();
+  form.append("songs", songs);
+  form.append("words", words);
+  return rawReq<{ counts: EwCounts; items: EwSong[] }>("/songs/import-easyworship", { method: "POST", body: form });
+}
+export function easyWorshipImport(songs: File, words: File, skip: number[]) {
+  const form = new FormData();
+  form.append("songs", songs);
+  form.append("words", words);
+  form.append("skip", JSON.stringify(skip));
+  return rawReq<{ added: number; left: number; counts: EwCounts }>("/songs/import-easyworship?apply=1", { method: "POST", body: form });
 }
 export interface LyricsResult {
   id: string;
@@ -845,6 +906,7 @@ function stopLocalShow(tell: boolean) {
   localShow = null;
 }
 export const playShow = (slides: Slide[], opts: { seconds: number; loop: boolean; name: string }) => {
+  if (nearbyRemoteActive()) return emitToScreen("present:show", { action: "start", slides, ...opts });
   if (getSocket().connected) {
     stopLocalShow(false);
     return emitToScreen("present:show", { action: "start", slides, ...opts });
@@ -856,6 +918,7 @@ export const playShow = (slides: Slide[], opts: { seconds: number; loop: boolean
   pushLocalShow();
 };
 export const showCommand = (action: "pause" | "resume" | "next" | "prev" | "stop") => {
+  if (nearbyRemoteActive()) return emitToScreen("present:show", { action });
   const s = localShow;
   if (!s) return void getSocket().emit("present:show", { action });
   if (action === "stop") return stopLocalShow(true);
@@ -1090,6 +1153,7 @@ export interface Schedule {
   sessions?: ScheduleSession[];
   triggerMap?: TriggerMap;
   settings: ScheduleSettings;
+  updatedAt?: string; // when it was last saved (lets two controllers tell their own save from the other's)
 }
 
 // A service in progress: started by picking or creating a schedule, finished with "End Service".

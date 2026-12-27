@@ -5,6 +5,8 @@ import { BookMarked, CalendarPlus, FileUp, Loader2, Music2, Languages, Parenthes
 import { EFFECT_COLORS, EFFECT_SPEEDS, TEXT_EFFECTS, deleteSong, importSongs, listSongs, applyTranslationLookToAll, DEFAULT_TRANSLATION_LOOK, isTranslationLine, saveSong, songSlides, titleCase, toggleTranslationLines, translateLyrics, type TranslationLook, type EffectSpeed, type ScheduleItemInput, type Slide, type Song, type SongImportResult, type TextEffect } from "@/lib/present";
 import { FxText, SongText } from "./FxText";
 import { SongFinder } from "./SongFinder";
+import { useAuth } from "@/components/AuthProvider";
+import { EasyWorshipImport } from "./EasyWorshipImport";
 import { btnGhost, btnPrimary, Empty, Field, inputCls, Modal } from "./ui";
 
 interface Props {
@@ -37,6 +39,8 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
   const [editing, setEditing] = useState<{ id?: string; draft: Draft; tab?: "lyrics" | "prefs" } | null>(null);
   const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
+  const [ewOpen, setEwOpen] = useState(false);
+  const { user } = useAuth();
   const [finding, setFinding] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [importResult, setImportResult] = useState<SongImportResult | null>(null);
@@ -213,6 +217,12 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
           </button>
           )}
         </div>
+        {!hymns && user?.isAdmin && (
+          // (admins only: it adds to the live library, which is what the server allows only admins to change)
+          <button onClick={() => setEwOpen(true)} className={`${btnGhost} w-full`}>
+            <FileUp size={16} /> Import from EasyWorship
+          </button>
+        )}
         {!hymns && (
         <button
           onClick={() => {
@@ -356,6 +366,8 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
           }}
         />
       )}
+
+      {ewOpen && <EasyWorshipImport onClose={() => setEwOpen(false)} onDone={() => void refresh()} />}
 
       {importing && (
         <Modal title="Import song" guard onClose={() => setImporting(false)}>

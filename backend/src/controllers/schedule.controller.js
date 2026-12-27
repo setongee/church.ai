@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Schedule } from '../models/Schedule.model.js';
 import { PresentSession } from '../models/PresentSession.model.js';
 import { cleanBackground } from './presentContent.controller.js';
+import { notifyControllers } from '../services/presentLink.service.js';
 
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 const KINDS = new Set(['scripture', 'scripture2', 'song', 'text', 'image', 'quote', 'video', 'ministering', 'giving', 'welcome']);
@@ -297,7 +298,9 @@ export async function createSchedule(req, res) {
   const items = cleanItems(req.body?.items, new Set(sessions.map((x) => x._id)));
   const ids = (list) => new Set(list.map((x) => String(x._id)).filter(Boolean));
   const triggerMap = req.body?.triggerMap ? cleanTriggerMap(req.body.triggerMap, ids(items), ids(sessions)) : undefined;
-  res.json(await Schedule.create({ name, sessions, items, ...(triggerMap ? { triggerMap } : {}), settings: cleanSettings(req.body?.settings) }));
+  const doc = await Schedule.create({ name, sessions, items, ...(triggerMap ? { triggerMap } : {}), settings: cleanSettings(req.body?.settings) });
+  notifyControllers(req, 'present:schedule', { id: String(doc._id), list: true });
+  res.json(doc);
 }
 
 export async function updateSchedule(req, res) {
@@ -321,10 +324,13 @@ export async function updateSchedule(req, res) {
   if (req.body?.settings !== undefined) update.settings = cleanSettings(req.body.settings);
   const doc = await Schedule.findByIdAndUpdate(req.params.id, update, { new: true });
   if (!doc) throw bad('Schedule not found.', 404);
+  // Another controller on the same presenter (a remote, or the host) is told, so two people editing don't overwrite each other.
+  notifyControllers(req, 'present:schedule', { id: String(doc._id), updatedAt: doc.updatedAt, list: update.name !== undefined });
   res.json(doc);
 }
 
 export async function deleteSchedule(req, res) {
   await Schedule.deleteOne({ _id: req.params.id });
+  notifyControllers(req, 'present:schedule', { id: String(req.params.id), deleted: true, list: true });
   res.json({ ok: true });
 }

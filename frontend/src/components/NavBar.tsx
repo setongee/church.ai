@@ -121,7 +121,7 @@ export function NavBar() {
   // Offline mode: Present only, so the bar is just a reminder and the way back to the normal app.
   if (offlineMode && !pathname.startsWith("/present/output")) {
     return (
-      <header className="sticky top-0 z-40 border-b border-neutral-100 bg-white/90 pt-[env(safe-area-inset-top)] backdrop-blur">
+      <header data-app-nav className="sticky top-0 z-40 border-b border-neutral-100 bg-white/90 pt-[env(safe-area-inset-top)] backdrop-blur">
         <div className="mx-auto flex max-w-8xl items-center gap-3 px-4 py-2.5 sm:px-6 lg:px-20">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/icons/logo.png" alt="FAFC" className="h-8 w-auto" />
@@ -156,7 +156,7 @@ export function NavBar() {
     ) : null;
 
   return (
-    <header className="sticky top-0 z-40 border-b border-neutral-100 bg-white/90 pt-[env(safe-area-inset-top)] backdrop-blur">
+    <header data-app-nav className="sticky top-0 z-40 border-b border-neutral-100 bg-white/90 pt-[env(safe-area-inset-top)] backdrop-blur">
       <div ref={barRef} className="mx-auto flex max-w-8xl items-center gap-2 px-4 py-3 sm:gap-4 sm:px-6 sm:py-4 lg:px-20">
         <button type="button" onClick={() => setDrawer(true)} aria-label="Open the menu" className="-ml-2 grid h-10 w-10 shrink-0 place-items-center rounded-full text-neutral-700 hover:bg-neutral-100 xl:hidden">
           <Menu size={22} />

@@ -2,6 +2,7 @@ import { env } from '../config/env.js';
 import { Song } from '../models/Song.model.js';
 import { extractText, parseSong } from '../services/songImport.service.js';
 import { titleCase } from '../services/titleCase.js';
+import { planImport, readEasyWorship } from '../services/easyWorship.service.js';
 import { cleanTranslationLook } from './schedule.controller.js';
 import { findSongLyrics } from '../services/lyricsSearch.service.js';
 import { Announcement } from '../models/Announcement.model.js';
@@ -134,7 +135,7 @@ export async function listSongs(req, res) {
   // Songs panel: everything that isn't a hymn (older songs have no category). Hymns panel: hymns only, by number.
   const filter = { ...search, category: hymns ? 'hymn' : { $ne: 'hymn' } };
   const query = Song.find(filter);
-  res.json(await (hymns ? query.collation({ locale: 'en', numericOrdering: true }).sort({ number: 1, title: 1 }).limit(1000) : query.sort({ title: 1 }).limit(300)));
+  res.json(await (hymns ? query.collation({ locale: 'en', numericOrdering: true }).sort({ number: 1, title: 1 }).limit(1000) : query.sort({ title: 1 }).limit(2000))); // (a thousand-song EasyWorship import is only about half a megabyte)
 }
 export async function createSong(req, res) {
   const f = songFields(req.body || {});
@@ -185,6 +186,36 @@ export async function importSongs(req, res) {
   res.json({ created, skipped, failed });
 }
 
+// Songs from an EasyWorship library: the two files Songs.db and SongWords.db (from ...\\Easyworship\\Default\\v6.1\\Databases\\Data).
+// Without ?apply=1 it only lists what it found and what would happen to each song; with it, the new songs are added (minus any the
+// user unticked: `skip` is a JSON list of EasyWorship song numbers). The files are only ever read.
+export async function importEasyWorship(req, res) {
+  const songs = req.files?.songs?.[0];
+  const words = req.files?.words?.[0];
+  if (!songs || !words) throw bad('Choose both EasyWorship files: Songs.db and SongWords.db.');
+  const all = await readEasyWorship({ songs: songs.buffer, words: words.buffer });
+  if (!all.length) throw bad('No songs were found in those files.');
+  const plan = planImport(all, (await Song.find().select('title').lean()).map((x) => x.title));
+  const count = (status) => plan.filter((p) => p.status === status).length;
+  const counts = { total: plan.length, new: count('new'), exists: count('exists'), same: count('same'), empty: count('empty') };
+  if (req.query.apply !== '1') {
+    res.json({
+      counts,
+      items: plan.map((p) => ({ ewId: p.ewId, title: p.title, author: p.author, copyright: p.copyright, status: p.status, slides: p.lyrics ? p.lyrics.split(/\n\s*\n/).length : 0, preview: p.lyrics.replace(/\[[^\]]*\]\n?/g, '').split('\n').filter(Boolean).slice(0, 2).join(' / ') })),
+    });
+    return;
+  }
+  let skip = new Set();
+  try {
+    skip = new Set(JSON.parse(String(req.body?.skip || '[]')).map(Number));
+  } catch {
+    throw bad('Couldn’t read the list of songs to leave out.');
+  }
+  const docs = plan.filter((p) => p.status === 'new' && !skip.has(p.ewId)).map((p) => ({ title: p.title, author: p.author, lyrics: p.lyrics, category: 'song' }));
+  if (docs.length) await Song.insertMany(docs, { ordered: false });
+  res.json({ added: docs.length, left: plan.filter((p) => p.status === 'new').length - docs.length, counts });
+}
+
 export async function updateSong(req, res) {
   const f = songFields(req.body || {});
   if (!f.title) throw bad('A song needs a title.');
@@ -230,7 +261,7 @@ export async function translateLyrics(req, res) {
   );
   if (results.some((r) => !Array.isArray(r?.translations))) {
     const why = aiIssue();
-    throw bad(why === 'credits' ? 'The AI is paused (out of credit). You can still add translations by hand.' : 'The AI couldn’t be reached just now. Try again in a moment.', 502);
+    throw bad(why === 'credits' ? 'The AI is paused (out of credit). You can still add translations by hand.' : why === 'model' ? 'The AI model used for translating has been retired by OpenRouter. An admin needs to choose a new one (OPENROUTER_TRANSLATE_MODEL). You can still add translations by hand.' : 'The AI couldn’t be reached just now. Try again in a moment.', 502);
   }
   const byLine = new Map();
   for (const out of results) {

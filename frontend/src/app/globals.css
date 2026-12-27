@@ -253,6 +253,8 @@ body {
 /* Phone modals are bottom sheets: they slide up from the bottom edge (square bottom corners, rounded top). From sm up they stay centred. */
 @keyframes sheet-up { from { transform: translateY(100%) } to { transform: translateY(0) } }
 @media (max-width: 639px) { .sheet-anim { animation: sheet-up .24s cubic-bezier(.2,.8,.2,1) both } }
+@keyframes ask-in { from { transform: translateY(-14px); opacity: 0 } to { transform: none; opacity: 1 } }
+.ask-anim { animation: ask-in .22s cubic-bezier(.2,.8,.2,1) both }
 .present-fade { animation: present-fade-in .35s ease-out both }
 .present-slide-up { animation: present-slide-up .4s cubic-bezier(.2,.8,.2,1) both }
 @keyframes present-kenburns { from { transform: scale(1) } to { transform: scale(1.14) } }
@@ -324,6 +326,11 @@ body {
 }
 /* Text areas size themselves to their content (see AutoGrow): no drag handle, and a long entry scrolls instead of taking the page. */
 textarea { resize: none; max-height: 70vh; overflow-y: auto; }
+
+/* Present on a phone uses the whole screen: its own slim bar replaces the app's top bar (the menu has "Back to dashboard"). */
+@media (max-width: 1023.98px) {
+  html.present-phone [data-app-nav] { display: none; }
+}
 
 /* Comfortable touch targets on touch screens. */
 @media (pointer: coarse) {

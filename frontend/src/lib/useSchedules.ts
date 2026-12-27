@@ -17,6 +17,8 @@ import {
   type ScheduleSummary,
 } from "./present";
 import { isNetworkError, saveLocalSchedule } from "./offline/offline";
+import { getSocket } from "./socket";
+import { nearbySend } from "./nearby";
 
 const SAVE_DELAY = 500;
 // Links that start or end at something that has been removed go with it.
@@ -35,19 +37,25 @@ interface Options {
   onActive?: (id: string) => void;
   // The schedule the service was running on no longer exists (so the service should end).
   onGone?: () => void;
+  // This controller joined a service that is already running (a remote): opening its schedule must not re-apply the schedule's saved
+  // look over what is on the host's screen right now.
+  keepLook?: boolean;
+  // Controlling a nearby host (no server): the schedule is the host's copy, sent over the direct link, and edits go back the same way.
+  nearby?: { schedule: Schedule | null } | null;
 }
 
 // Schedules and the one currently running. Edits are applied instantly and saved shortly after.
-export function useSchedules({ startId, current, apply, onActive, onGone }: Options) {
+export function useSchedules({ startId, current, apply, onActive, onGone, keepLook, nearby }: Options) {
   const [list, setList] = useState<ScheduleSummary[]>([]);
   const [active, setActive] = useState<Schedule | null>(null);
   const [error, setError] = useState("");
   const activeRef = useRef<Schedule | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unsent = useRef(false); // edits are waiting for the connection to come back
-  const cb = useRef({ current, apply, onActive, onGone });
+  const savedAt = useRef(""); // when the copy we last saved or loaded was written (a change announced with this time is our own)
+  const cb = useRef({ current, apply, onActive, onGone, keepLook, nearby: Boolean(nearby) });
   useEffect(() => {
-    cb.current = { current, apply, onActive, onGone };
+    cb.current = { current, apply, onActive, onGone, keepLook, nearby: Boolean(nearby) };
   });
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : "Something went wrong");
@@ -56,8 +64,14 @@ export function useSchedules({ startId, current, apply, onActive, onGone }: Opti
     timer.current = null;
     const s = activeRef.current;
     if (!s) return;
+    if (cb.current.nearby) {
+      nearbySend({ t: "schedule", s }); // the host saves it
+      unsent.current = false;
+      return;
+    }
     try {
-      await updateSchedule(s._id, { name: s.name, items: s.items, sessions: s.sessions ?? [], triggerMap: s.triggerMap, settings: s.settings });
+      const saved = await updateSchedule(s._id, { name: s.name, items: s.items, sessions: s.sessions ?? [], triggerMap: s.triggerMap, settings: s.settings });
+      if (saved?.updatedAt) savedAt.current = saved.updatedAt;
       unsent.current = false;
     } catch (e) {
       // No connection: the schedule is already kept on this device; it is sent again as soon as the server can be reached.
@@ -89,6 +103,7 @@ export function useSchedules({ startId, current, apply, onActive, onGone }: Opti
 
   const show = useCallback((s: Schedule, applyLook = true) => {
     activeRef.current = s;
+    savedAt.current = s.updatedAt ?? "";
     setActive(s);
     // Any saved look is applied (even just "no wrapper"), so moving between schedules never keeps the last one's wrapper.
     if (applyLook && s.settings && Object.keys(s.settings).length) cb.current.apply(s.settings);
@@ -96,17 +111,53 @@ export function useSchedules({ startId, current, apply, onActive, onGone }: Opti
 
   // Open the schedule the service was started with. Nothing is created automatically: a service always
   // begins from a schedule the operator chose or made on the landing page.
+  // (Already showing it - this device switched it itself - there is nothing to open. If ANOTHER controller on this presenter
+  // switched the service to a different schedule, this opens that one.)
   useEffect(() => {
+    if (nearby || activeRef.current?._id === startId) return;
     (async () => {
       try {
+        if (activeRef.current) await flush();
+        const switched = Boolean(activeRef.current); // the other controller moved the service: it already put that schedule's look on the screen
         const [summaries, schedule] = await Promise.all([listSchedules(), getSchedule(startId)]);
         setList(summaries);
-        show(schedule);
+        show(schedule, !switched && !cb.current.keepLook);
       } catch {
         cb.current.onGone?.();
       }
     })();
-  }, [show, startId]);
+  }, [show, startId, flush, nearby]);
+
+  // Nearby: the host's schedule, now and whenever it changes.
+  const hostSchedule = nearby?.schedule ?? null;
+  useEffect(() => {
+    if (!hostSchedule || timer.current) return; // (edits of our own waiting to go out are sent first)
+    setList([{ _id: hostSchedule._id, name: hostSchedule.name, count: hostSchedule.items.length }]);
+    show(hostSchedule, false);
+  }, [hostSchedule, show]);
+
+  // Two controllers on one presenter (the host and a remote) edit the same schedule: when the other one saves, take its copy.
+  // (If this device has edits it hasn't saved yet, those are saved next and win - the schedule is one document.)
+  useEffect(() => {
+    const socket = getSocket();
+    const onChange = async (e: { id: string; updatedAt?: string; deleted?: boolean; list?: boolean }) => {
+      try {
+        if (e.list) setList(await listSchedules());
+        const cur = activeRef.current;
+        if (!cur || e.id !== cur._id) return;
+        if (e.deleted) return void cb.current.onGone?.();
+        if (!e.updatedAt || e.updatedAt === savedAt.current || timer.current || unsent.current) return;
+        const fresh = await getSchedule(e.id);
+        if (timer.current || unsent.current || activeRef.current?._id !== fresh._id) return; // edited while it was loading
+        show(fresh, false);
+        void saveLocalSchedule(fresh);
+      } catch {
+        // the next change brings it up to date
+      }
+    };
+    socket.on("present:schedule", onChange);
+    return () => void socket.off("present:schedule", onChange);
+  }, [show]);
 
   const mutate = useCallback(
     (fn: (s: Schedule) => Schedule) => {
@@ -187,6 +238,7 @@ export function useSchedules({ startId, current, apply, onActive, onGone }: Opti
   const switchTo = useCallback(
     async (id: string) => {
       if (id === activeRef.current?._id) return;
+      if (cb.current.nearby) return fail(new Error("Choose the schedule on the host’s device."));
       try {
         await flush();
         show(await getSchedule(id));
@@ -201,6 +253,7 @@ export function useSchedules({ startId, current, apply, onActive, onGone }: Opti
   // A new schedule starts with the screen's current look, so it isn't a jarring reset.
   const create = useCallback(
     async (name: string, from?: Schedule) => {
+      if (cb.current.nearby) return fail(new Error("Make schedules on the host’s device."));
       try {
         await flush();
         const s = await createSchedule({
@@ -229,6 +282,7 @@ export function useSchedules({ startId, current, apply, onActive, onGone }: Opti
   const removeActive = useCallback(async () => {
     const s = activeRef.current;
     if (!s) return;
+    if (cb.current.nearby) return fail(new Error("Delete schedules on the host’s device."));
     try {
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
@@ -239,5 +293,16 @@ export function useSchedules({ startId, current, apply, onActive, onGone }: Opti
     }
   }, []);
 
-  return { list, active, error, saveTriggerMap, addSession, updateSession, moveSession, removeSession, assignItem, clearError: () => setError(""), addItem, removeItem, moveItem, saveSettings, rename, switchTo, create, duplicate, removeActive };
+  // A schedule a nearby remote saved: it replaces ours (and is saved the way our own edits are).
+  const applyExternal = useCallback(
+    (s: Schedule) => {
+      if (s._id !== activeRef.current?._id) return;
+      show(s, false);
+      void saveLocalSchedule(s);
+      queueSave();
+    },
+    [show, queueSave],
+  );
+
+  return { applyExternal, list, active, error, saveTriggerMap, addSession, updateSession, moveSession, removeSession, assignItem, clearError: () => setError(""), addItem, removeItem, moveItem, saveSettings, rename, switchTo, create, duplicate, removeActive };
 }

@@ -1,6 +1,8 @@
 // A copy of the Bible reference parser and word search the server uses, so a Bible kept on this device works with no network:
 // "Jn 3:16" opens a passage, and anything else is a word search. (Server: backend/src/services/bible/books.js and store.js.)
-import type { FindResult, Passage, SmartResult } from "../present";
+import type { FindResult, Passage, ScriptureSuggestion, SmartResult } from "../present";
+import { makeReferenceParser } from "./bibleReference";
+import { topicPassages } from "./bibleTopics";
 
 export type BibleChapters = Record<string, Record<string, [number, string][]>>;
 
@@ -90,27 +92,10 @@ BOOKS.forEach(([, osis, usfx], i) => {
 });
 export const bookFromId = (id: string) => byId.get(String(id).toLowerCase()) || 0;
 
-export function parseReference(input: string): { book: number; chapter: number; verses: number[] | null } | null {
-  const m = /^\s*((?:[1-3]\s*)?[a-z][a-z .]*?)\s*(\d+)?(?:\s*[:.]\s*([\d,\s\-–—]+))?\s*$/i.exec(String(input || ""));
-  if (!m) return null;
-  const book = byAlias.get(norm(m[1]));
-  if (!book) return null;
-  const chapter = m[2] ? parseInt(m[2], 10) : 1;
-  let verses: number[] | null = null;
-  if (m[3]) {
-    verses = [];
-    for (const part of m[3].split(',')) {
-      const r = /^\s*(\d+)\s*(?:[-–—]\s*(\d+))?\s*$/.exec(part);
-      if (!r) continue;
-      const a = parseInt(r[1], 10);
-      const b = r[2] ? parseInt(r[2], 10) : a;
-      for (let v = a; v <= Math.min(b, a + 200); v++) verses.push(v);
-    }
-    if (!verses.length) verses = null;
-  }
-  return { book, chapter, verses };
-}
-
+// "Jn 3:16", "daniel 3 2", "dan 3 vs 2", "1 cor 13 4-7": the same parser the server uses (bibleReference.js is an identical copy of
+// backend/src/services/bible/reference.js), so a reference reads the same with no network.
+const parse = makeReferenceParser({ names: BOOKS.map(([name]) => name), aliases: byAlias });
+export const parseReference = (input: string) => parse(input) as { book: number; chapter: number; verses: number[] | null; fuzzy?: boolean } | null;
 
 interface Flat {
   book: number;
@@ -194,7 +179,7 @@ export function localFind(id: string, chapters: BibleChapters, q: string): FindR
   if (passage?.verses.length) return { type: "passage", passage };
   return { type: "search", ...search(id, chapters, text) };
 }
-// Offline there is no AI: a reference opens its passage, anything else is the plain word search (strict, then loose).
+// Offline there is no AI: a reference opens its passage, anything else is the built-in stories and topics plus the word search (strict, then loose).
 export function localSmart(id: string, chapters: BibleChapters, q: string): SmartResult {
   const text = q.trim();
   if (!text) return { type: "empty" };
@@ -207,5 +192,22 @@ export function localSmart(id: string, chapters: BibleChapters, q: string): Smar
     const extra = searchAny(id, chapters, text, 40).results.filter((r) => !have.has(`${r.book}:${r.chapter}:${r.verse}`));
     keyword = { total: strict.total + extra.length, results: [...strict.results, ...extra].slice(0, 40) };
   }
-  return { type: "smart", suggestions: [], ai: false, aiIssue: "unavailable", keyword };
+  // The built-in stories and topics ("woman with the issue of blood", "prodigal son"): references only, the words come from this Bible.
+  const suggestions: ScriptureSuggestion[] = [];
+  const seen = new Set<string>();
+  for (const p of topicPassages(text) as { book: string; chapter: number; verseStart: number; verseEnd: number; reason: string }[]) {
+    const book = bookFromName(p.book);
+    const vs = book ? chapters[book]?.[p.chapter] : undefined;
+    if (!book || !vs) continue;
+    const to = Math.max(Math.min(p.verseEnd, p.verseStart + 14), p.verseStart);
+    const verses = vs.filter(([n]) => n >= p.verseStart && n <= to).map(([n, t]) => ({ n, text: t }));
+    if (!verses.length) continue;
+    const from = verses[0].n;
+    const last = verses[verses.length - 1].n;
+    const key = `${book}:${p.chapter}:${from}-${last}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    suggestions.push({ book, chapter: p.chapter, bookName: bookName(book), from, to: last, reference: `${bookName(book)} ${p.chapter}:${from}${last > from ? `-${last}` : ""}`, reason: p.reason, verses });
+  }
+  return { type: "smart", suggestions, ai: false, aiIssue: "unavailable", keyword };
 }

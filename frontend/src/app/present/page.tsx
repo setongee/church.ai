@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { AlignCenter, AlignLeft, BellRing, BookOpen, CalendarDays, ChevronLeft, ChevronRight, Columns2, MessageSquare, TriangleAlert, Eraser, Film, HandHeart, Megaphone, Moon, Music2, Palette, Pause, Play, Power, PowerOff, RefreshCw, Quote as QuoteIcon, LayoutTemplate, RotateCcw, Sparkles, SkipBack, SkipForward, Square, Volume2, VolumeX } from "lucide-react";
+import { AlignCenter, AlignLeft, BellRing, ChevronDown, ChevronUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, Columns2, MessageSquare, TriangleAlert, Eraser, Film, HandHeart, Megaphone, Moon, Music2, Palette, Pause, Play, Power, PowerOff, RefreshCw, Quote as QuoteIcon, LayoutTemplate, RotateCcw, Sparkles, SkipBack, SkipForward, Square, Volume2, VolumeX } from "lucide-react";
 import { getBrand } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -41,6 +41,11 @@ import { PrayersPanel } from "@/components/present/PrayersPanel";
 import { QuotesLibraryPanel } from "@/components/present/QuotesLibraryPanel";
 import { AlertsPanel, type AlertRequest } from "@/components/present/AlertsPanel";
 import { BibleManager } from "@/components/present/BibleManager";
+import { RemoteAsk, RemoteBar, RemoteButton } from "@/components/present/Remote";
+import { LibrarySheet, PhoneBar, PhoneMenu } from "@/components/present/PhoneShell";
+import { useIsPhone } from "@/lib/usePhone";
+import { useRemote } from "@/lib/remote";
+import { leaveNearby, publishSchedule, publishSession, setHostScheduleHandler, useNearby } from "@/lib/nearby";
 
 const TABS = [
   { id: "schedule", label: "Schedule", icon: CalendarDays },
@@ -73,12 +78,61 @@ export default function PresentPage() {
 // starts from a schedule and lasts until "End Service" (so a refresh mid-service comes straight back).
 function PresentGate() {
   const [session, setSession] = useState<PresentSession | null | undefined>(undefined);
+  const sessionRef = useRef(session);
   useEffect(() => {
-    getPresentSession()
-      .then((r) => setSession(r.session))
-      .catch(() => setSession(null));
-  }, []);
+    sessionRef.current = session;
+  });
+  // Present is open on this device: it can be found (and asked) by other presenters, and hears requests to control it.
+  const remote = useRemote(true);
+  const nearby = useNearby();
+  // Which service this device runs, for nearby remotes (no server) to follow.
+  useEffect(() => {
+    publishSession(session ?? null);
+  }, [session]);
 
+  // Which service is running on the presenter this device drives (its own, or the host's while it is a remote).
+  const load = useCallback(async () => {
+    const next = await getPresentSession().then((r) => r.session).catch(() => null);
+    const prev = sessionRef.current;
+    if (prev && next && prev._id === next._id && prev.schedule === next.schedule) return; // nothing changed
+    // Ended from the other controller: the next service starts the Bible browser fresh, like End Service does here.
+    if (prev && !next) {
+      forgetScripture();
+      setWrapperChatSkin("");
+    }
+    setSession(next);
+  }, []);
+  // On opening, and whenever this device moves onto (or back off) another presenter.
+  useEffect(() => {
+    void load();
+  }, [load, remote.epoch]);
+  // The other controller on this presenter (the host or a remote) started, switched or ended the service.
+  useEffect(() => {
+    const socket = getSocket();
+    const on = () => void load();
+    socket.on("present:session", on);
+    return () => void socket.off("present:session", on);
+  }, [load]);
+
+  // Controlling a nearby device (a direct link, no server): its service is the one on screen here.
+  if (nearby.remote) {
+    return (
+      <>
+        <RemoteAsk />
+        {nearby.remote.session ? (
+          <PresentController key="nearby" session={nearby.remote.session} onEnded={() => leaveNearby()} />
+        ) : (
+          <div className="mx-auto flex h-[60vh] max-w-md flex-col items-center justify-center gap-3 px-4 text-center">
+            <p className="text-base font-semibold text-neutral-900">Connected to {nearby.remote.name}</p>
+            <p className="text-sm text-neutral-500">They haven’t started a service yet. This opens as soon as they do.</p>
+            <button onClick={() => leaveNearby()} className="rounded-xl border border-neutral-200 px-4 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-50">
+              Leave
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
   if (session === undefined) {
     return (
       <div className="flex h-[60vh] items-center justify-center gap-2 text-sm text-neutral-400">
@@ -86,8 +140,16 @@ function PresentGate() {
       </div>
     );
   }
-  if (!session) return <ScheduleLanding onStarted={setSession} />;
-  return <PresentController key={session._id} session={session} onEnded={() => setSession(null)} />;
+  return (
+    <>
+      <RemoteAsk />
+      {session ? (
+        <PresentController key={session._id} session={session} onEnded={() => setSession(null)} />
+      ) : (
+        <ScheduleLanding onStarted={setSession} trailing={<RemoteButton />} banner={<RemoteBar />} />
+      )}
+    </>
+  );
 }
 
 function PresentController({ session, onEnded }: { session: PresentSession; onEnded: () => void }) {
@@ -128,6 +190,31 @@ function PresentController({ session, onEnded }: { session: PresentSession; onEn
     },
     [pathname, params],
   );
+  const nearbyRemote = useNearby().remote; // set while this device controls a nearby device over the direct link
+  const remoteHost = useRemote().remote?.hostName ?? nearbyRemote?.name ?? ""; // set while this device is controlling someone else's presenter
+  // ---- phones: a slim bar, a menu, a Library sheet to switch sections, and a Screen sheet (see PhoneShell.tsx)
+  const phone = useIsPhone();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [screenOpen, setScreenOpen] = useState(false);
+  // On a phone Present uses the whole screen: the app's own top bar is hidden (the menu has "Back to dashboard").
+  useEffect(() => {
+    if (!phone) return;
+    document.documentElement.classList.add("present-phone");
+    return () => document.documentElement.classList.remove("present-phone");
+  }, [phone]);
+  // The search button: scripture opens its search sheet, songs jump to their search box; anywhere else goes to scripture.
+  const openSearch = () => {
+    if (tab === "songs") {
+      const box = document.querySelector<HTMLInputElement>("[data-phone-library] input");
+      box?.scrollIntoView({ block: "center" });
+      box?.focus();
+    } else if (tab === "scripture") window.dispatchEvent(new Event("present:search"));
+    else {
+      setTab("scripture");
+      setTimeout(() => window.dispatchEvent(new Event("present:search")), 150);
+    }
+  };
   const [toast, setToast] = useState("");
   const [staged, setStaged] = useState<Slide | null>(null);
   const [bibles, setBibles] = useState<BibleMeta[]>([]);
@@ -137,22 +224,25 @@ function PresentController({ session, onEnded }: { session: PresentSession; onEn
   // Ends the service: clears the output, closes the session and goes back to the schedules page.
   const endService = useCallback(
     async (ask: boolean) => {
-      if (ask && !window.confirm("End the service? The screen will clear and you’ll go back to your schedules.")) return;
+      if (nearbyRemote) return void (leaveNearby(), onEnded()); // not this device's service to end: just disconnect
+      if (ask && !window.confirm(remoteHost ? `End ${remoteHost}’s service? Their screen will clear. You’ll stay connected as a remote.` : "End the service? The screen will clear and you’ll go back to your schedules.")) return;
       getSocket().emit("present:end");
       await endPresentSession().catch(() => {});
       forgetScripture(); // the next service starts the Bible browser fresh, at Genesis 1:1
       setWrapperChatSkin(""); // and the wrapper's chat skin goes with the service
-      if (kiosk) {
+      if (kiosk && !remoteHost) {
         if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
         setKiosk(false);
         router.replace("/");
       } else router.replace(pathname);
       onEnded();
     },
-    [onEnded, router, pathname, kiosk, setKiosk],
+    [onEnded, router, pathname, kiosk, setKiosk, remoteHost, nearbyRemote],
   );
   const schedules = useSchedules({
     startId: session.schedule,
+    keepLook: Boolean(remoteHost),
+    nearby: nearbyRemote,
     onActive: (id) => void switchPresentSession(id).catch(() => {}),
     onGone: () => void endService(false),
     current: () => ({ background: state.background, style: state.style, logoUrl: state.logoUrl, logoKind: state.logoKind, logoSlide: state.logoSlide, bgSlide: state.bgSlide }),
@@ -167,6 +257,15 @@ function PresentController({ session, onEnded }: { session: PresentSession; onEn
       }
     },
   });
+  // Nearby remotes (no server): they get this schedule, and what they save comes back here.
+  useEffect(() => {
+    if (nearbyRemote) return;
+    setHostScheduleHandler(schedules.applyExternal);
+    return () => setHostScheduleHandler(null);
+  }, [schedules.applyExternal, nearbyRemote]);
+  useEffect(() => {
+    if (!nearbyRemote) publishSchedule(schedules.active);
+  }, [schedules.active, nearbyRemote]);
   const [brandLogo, setBrandLogo] = useState("");
   const alertTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -527,113 +626,9 @@ function PresentController({ session, onEnded }: { session: PresentSession; onEn
   const online = (connected && (state.outputs ?? 0) > 0) || localOutputs > 0;
   const liveLabel = state.mode === "live" && state.slide ? "On screen" : state.mode === "black" ? "Black screen" : state.mode === "logo" ? "Logo screen" : "Cleared";
 
-  return (
-    <main className={`mx-auto flex w-full max-w-none flex-col gap-3 px-3 py-3 sm:gap-4 sm:px-[30px] sm:py-4 ${kiosk ? "h-dvh bg-neutral-50" : "min-h-[calc(100dvh-4.5rem)] lg:h-[calc(100dvh-73px)]"}`}>
-      {/* Heard a scripture? Floating cards ask to put it on screen. Mounted here so listening survives tab changes. */}
-      <ListenSuggestions bibles={bibles} versionId={versionId} onStage={stage} onLive={goLive} />
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <ScheduleSwitcher
-            list={schedules.list}
-            active={schedules.active}
-            onSwitch={schedules.switchTo}
-            onCreate={(name) => schedules.create(name)}
-            onRename={schedules.rename}
-            onDuplicate={schedules.duplicate}
-            onDelete={schedules.removeActive}
-          />
-          <WrapperMenu wrappers={wrappers} activeId={activeWrapperId} onPick={applyWrapper} onManage={() => setWrapperUi(true)} />
-          <span title={online ? "An output screen is open and receiving" : "No output screen is open"} className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold ${online ? "bg-green-50 text-green-700" : "bg-neutral-100 text-neutral-500"}`}>
-            <span className={`h-2 w-2 rounded-full ${online ? "bg-green-500" : "bg-neutral-400"}`} />
-            {online ? (connected ? "Connected" : "Connected · local") : "Offline"}
-          </span>
-          <OfflineChip />
-        </div>
-        <div className="flex items-center gap-2">
-          <ListenButton />
-          <PresentLayoutMenu />
-          {/* The presenter's locked full-screen view has no nav bar, so the light/dark switch lives here. */}
-          {kiosk && (
-            <>
-              <ThemeToggle />
-              {/* No browser chrome in the locked full-screen view, so refresh lives here (it asks first, like F5). */}
-              <button onClick={() => setConfirmReload(true)} aria-label="Refresh" title="Refresh the controller" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-neutral-600 transition hover:bg-neutral-100 hover:text-orange-600">
-                <RefreshCw size={17} />
-              </button>
-            </>
-          )}
-          {online ? (
-            <button
-              onClick={() => presentClose()}
-              title="Close the output window on the other screen"
-              className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
-            >
-              <PowerOff size={16} /> Go Offline
-            </button>
-          ) : (
-            <button
-              onClick={openOutput}
-              title="Open the output on the projector / stream screen"
-              className="inline-flex items-center gap-2 rounded-xl bg-green-600 px-3.5 py-2 text-sm font-semibold text-[#ffffff] hover:bg-green-700"
-            >
-              <Power size={16} /> Go Online
-            </button>
-          )}
-          <button
-            onClick={() => endService(true)}
-            title="End the service — clears the screen and returns to your schedules"
-            className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-3.5 py-2 text-sm font-semibold text-[#ffffff] hover:bg-red-700"
-          >
-            <Square size={14} fill="currentColor" /> End Service
-          </button>
-        </div>
-      </div>
-
-      <OfflineBanner />
-
-      {wrapperUi && <WrapperManager wrappers={wrappers} templates={templates} activeId={activeWrapperId} baseBackground={state.background} onClose={() => setWrapperUi(false)} onChanged={() => void loadWrapperData().catch(() => {})} onApply={applyWrapper} />}
-
-      {schedules.error && (
-        <button onClick={schedules.clearError} className="rounded-lg bg-red-50 px-3 py-2 text-left text-sm text-red-700">
-          {schedules.error} <span className="text-red-400">(dismiss)</span>
-        </button>
-      )}
-
-      <div className={`grid min-h-0 flex-1 gap-4 overflow-y-auto grid-cols-1 lg:overflow-visible ${layout === "stage" ? "lg:grid-cols-1 lg:grid-rows-[auto_minmax(0,1fr)]" : layout === "mirror" ? "lg:grid-cols-[26rem_1fr]" : "lg:grid-cols-[1fr_26rem]"}`}>
-        {/* Library */}
-        <section className={`flex min-h-[78vh] flex-col overflow-hidden rounded-2xl bg-white lg:min-h-0 ${layout === "classic" ? "" : "lg:order-2"}`}>
-          <div className="flex gap-1 overflow-x-auto border-b border-neutral-100 px-3 py-2.5">
-            {TABS.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={`flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition ${tab === t.id ? "bg-orange-50 text-orange-700" : "text-neutral-500 hover:bg-neutral-50 hover:text-neutral-800"}`}
-              >
-                <t.icon size={16} />
-                {t.label}
-                {t.id === "schedule" && !!schedules.active?.items.length && <span className="rounded-full bg-neutral-100 px-1.5 text-[11px] font-semibold text-neutral-500">{schedules.active.items.length}</span>}
-                {t.id === "alerts" && state.alert && <span className="h-2 w-2 rounded-full bg-orange-500" />}
-                {t.id === "chat" && chatUnread > 0 && tab !== "chat" && <span className={`grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[11px] font-bold text-[#ffffff] ${chatMentioned ? "bg-orange-600" : "bg-[#404040]"}`}>{chatMentioned ? "@" : ""}{chatUnread}</span>}
-              </button>
-            ))}
-          </div>
-          <div className="min-h-0 flex-1 bg-neutral-50/40 p-3 sm:p-4">
-            {tab === "schedule" && <SchedulePanel schedule={schedules.active} onStage={stage} onLive={goLive} onTrigger={triggerTemplateFromSchedule} onMove={schedules.moveItem} onRemove={schedules.removeItem} onAddSession={schedules.addSession} onUpdateSession={schedules.updateSession} onMoveSession={schedules.moveSession} onRemoveSession={schedules.removeSession} onAssign={schedules.assignItem} onPick={(it) => fireRef.current(it._id, "stage")} triggerCounts={triggerCounts} onOpenMap={() => setMapOpen(true)} onStudio={(scope) => setStudio({ scope })} onPlayShow={playShowFromSchedule} />}
-            {tab === "scripture" && <ScripturePanel bibles={bibles} versionId={versionId} setVersionId={chooseVersion} onManage={user?.isAdmin || offlineMode ? () => setManaging(true) : undefined} onStage={stage} onLive={goLive} onAdd={addToSchedule} onBatch={setBatch} pointsSplitOn={Boolean(state.split?.on)} onPointsSplitOff={() => state.split && patch({ split: { ...state.split, on: false } })} liveReference={state.mode === "live" ? (state.slide?.kind === "scripture" ? state.slide.reference : state.slide?.kind === "scripture2" ? state.slide.left.reference : undefined) : undefined} />}
-            {tab === "split" && <SplitPanel deck={state.split} patch={patch} liveSlide={state.mode === "live" ? state.slide : null} />}
-            {tab === "songs" && <SongsTab onStage={stage} onLive={goLive} onAdd={addToSchedule} liveSlide={state.mode === "live" ? state.slide : null} />}
-            {tab === "announcements" && <AnnouncementsPanel onStage={stage} onLive={goLive} onAdd={addToSchedule} defaultTemplate={state.style.announcementTemplate || undefined} />}
-            {tab === "prayers" && <PrayersPanel onStage={stage} onLive={goLive} onAdd={addToSchedule} look={{ background: state.background, style: state.style }} onScene={(sc) => applyScene(sc)} />}
-            {tab === "quotes" && <QuotesLibraryPanel onStage={stage} onLive={goLive} onAdd={addToSchedule} style={state.style} background={state.background} onStyle={(p) => changeLook({ style: p })} />}
-            {(tab === "backgrounds" || tab === "media") && <MediaPanel key={tab} mode={tab} background={state.background} onBackground={onBackground} onStage={stage} onLive={goLive} onAdd={addToSchedule} style={state.style} onStyle={(p) => changeLook({ style: p })} logoUrl={state.logoUrl} logoKind={state.logoKind} brandLogo={brandLogo} onLogo={setLogoScreen} />}
-            {tab === "templates" && <TemplatesPanel look={{ background: state.background, style: state.style }} onScene={(sc) => applyScene(sc)} onStage={stage} onLive={goLive} onAdd={addToSchedule} onLogo={setTemplateLogo} onBackground={setTemplateBackground} hasBackground={Boolean(state.bgSlide)} hasLogo={Boolean(state.logoSlide)} onClearLogo={() => { patch({ logoSlide: null }); schedules.saveSettings({ background: state.background, style: state.style, logoUrl: state.logoUrl, logoKind: state.logoKind, logoSlide: null, bgSlide: state.bgSlide }); }} />}
-            {tab === "chat" && <ChatPanel key={params.get("room") ?? "none"} initialRoomId={params.get("room")} />}
-            {tab === "alerts" && <AlertsPanel state={state} active={state.alert} onShow={showAlert} onHide={hideAlert} onStyle={restyleAlert} />}
-          </div>
-        </section>
-
-        {/* Monitors + master controls */}
-        <aside className={`flex min-h-0 flex-col gap-4 ${layout === "stage" ? "lg:order-1 lg:flex-row lg:items-start lg:overflow-visible lg:[&>*:first-child]:w-[22rem] lg:[&>*:first-child]:shrink-0 lg:[&>*:not(:first-child)]:min-w-0 lg:[&>*:not(:first-child)]:flex-1" : layout === "mirror" ? "lg:order-1 lg:overflow-y-auto" : "lg:overflow-y-auto"}`}>
+  // The monitors and master controls: a column beside the library on a desktop, the "Screen" sheet on a phone.
+  const sideCards = (
+    <>
         <div className="space-y-3 rounded-2xl bg-white p-3.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-neutral-500">Font</span>
@@ -798,11 +793,242 @@ function PresentController({ session, onEnded }: { session: PresentSession; onEn
             </div>
 
           </div>
-        </aside>
+    </>
+  );
+
+  return (
+    <main className={`mx-auto flex w-full max-w-none flex-col ${phone ? "h-dvh gap-0 bg-neutral-50" : `gap-3 px-3 py-3 sm:gap-4 sm:px-[30px] sm:py-4 ${kiosk ? "h-dvh bg-neutral-50" : "min-h-[calc(100dvh-4.5rem)] lg:h-[calc(100dvh-73px)]"}`}`}>
+      {/* Heard a scripture? Floating cards ask to put it on screen. Mounted here so listening survives tab changes. */}
+      <ListenSuggestions bibles={bibles} versionId={versionId} onStage={stage} onLive={goLive} />
+      {phone && (
+        <PhoneBar title={schedules.active?.name || session.scheduleName} connected={online} onMenu={() => setMenuOpen(true)} onSearch={openSearch} />
+      )}
+      {!phone && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <ScheduleSwitcher
+              list={schedules.list}
+              active={schedules.active}
+              onSwitch={schedules.switchTo}
+              onCreate={(name) => schedules.create(name)}
+              onRename={schedules.rename}
+              onDuplicate={schedules.duplicate}
+              onDelete={schedules.removeActive}
+            />
+            <WrapperMenu wrappers={wrappers} activeId={activeWrapperId} onPick={applyWrapper} onManage={() => setWrapperUi(true)} />
+            <span title={online ? "An output screen is open and receiving" : "No output screen is open"} className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold ${online ? "bg-green-50 text-green-700" : "bg-neutral-100 text-neutral-500"}`}>
+              <span className={`h-2 w-2 rounded-full ${online ? "bg-green-500" : "bg-neutral-400"}`} />
+              {online ? (connected ? "Connected" : "Connected · local") : "Offline"}
+            </span>
+            <OfflineChip />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <ListenButton />
+            <RemoteButton />
+            <PresentLayoutMenu />
+            {/* The presenter's locked full-screen view has no nav bar, so the light/dark switch lives here. */}
+            {kiosk && (
+              <>
+                <ThemeToggle />
+                {/* No browser chrome in the locked full-screen view, so refresh lives here (it asks first, like F5). */}
+                <button onClick={() => setConfirmReload(true)} aria-label="Refresh" title="Refresh the controller" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-neutral-600 transition hover:bg-neutral-100 hover:text-orange-600">
+                  <RefreshCw size={17} />
+                </button>
+              </>
+            )}
+            {online ? (
+              <button
+                onClick={() => presentClose()}
+                title="Close the output window on the other screen"
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl border border-red-200 bg-white px-3.5 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
+              >
+                <PowerOff size={16} /> Go Offline
+              </button>
+            ) : (
+              <button
+                onClick={openOutput}
+                title="Open the output on the projector / stream screen"
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl bg-green-600 px-3.5 py-2 text-sm font-semibold text-[#ffffff] hover:bg-green-700"
+              >
+                <Power size={16} /> Go Online
+              </button>
+            )}
+            <button
+              onClick={() => endService(true)}
+              title={nearbyRemote ? "Disconnect from the nearby device — its service carries on" : "End the service — clears the screen and returns to your schedules"}
+              className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl bg-red-600 px-3.5 py-2 text-sm font-semibold text-[#ffffff] hover:bg-red-700"
+            >
+              <Square size={14} fill="currentColor" /> {nearbyRemote ? "Leave" : "End Service"}
+            </button>
+          </div>
+        </div>
+
+      )}
+
+      {/* (on a phone the notices are indented; on a desktop `contents` leaves them as direct children, as before) */}
+      <div className={phone ? "mx-3 mt-2 flex flex-col gap-2 empty:hidden" : "contents"}>
+        <OfflineBanner />
+        <RemoteBar />
       </div>
 
+      {wrapperUi && <WrapperManager wrappers={wrappers} templates={templates} activeId={activeWrapperId} baseBackground={state.background} onClose={() => setWrapperUi(false)} onChanged={() => void loadWrapperData().catch(() => {})} onApply={applyWrapper} />}
+
+      {schedules.error && (
+        <button onClick={schedules.clearError} className={`rounded-lg bg-red-50 px-3 py-2 text-left text-sm text-red-700 ${phone ? "mx-3 mt-2" : ""}`}>
+          {schedules.error} <span className="text-red-400">(dismiss)</span>
+        </button>
+      )}
+
+      <div data-phone-bleed className={`grid min-h-0 flex-1 gap-4 overflow-y-auto grid-cols-1 pb-28 lg:overflow-visible lg:pb-0 ${layout === "stage" ? "lg:grid-cols-1 lg:grid-rows-[auto_minmax(0,1fr)]" : layout === "mirror" ? "lg:grid-cols-[26rem_1fr]" : "lg:grid-cols-[1fr_26rem]"}`}>
+        {/* Library */}
+        <section className={`flex flex-col ${phone ? "" : "min-h-[78vh] overflow-hidden rounded-2xl bg-white lg:min-h-0"} ${layout === "classic" ? "" : "lg:order-2"}`}>
+          {phone ? (
+            // the section chip; a panel can add its own chips next to it (the scripture version, tools) through this element
+            <div id="phone-section-bar" className="sticky top-0 z-20 flex shrink-0 items-center gap-2 border-b border-neutral-200 bg-white px-3 py-2.5">
+              <button onClick={() => setLibraryOpen(true)} aria-label="Library: switch section" className="inline-flex h-11 items-center gap-2 rounded-xl border border-orange-300 bg-orange-50 px-3.5 text-[15px] font-semibold text-orange-800 active:bg-orange-100">
+                {(() => {
+                  const t = TABS.find((x) => x.id === tab) ?? TABS[0];
+                  return (
+                    <>
+                      <t.icon size={18} />
+                      {t.label}
+                      <ChevronDown size={16} />
+                    </>
+                  );
+                })()}
+              </button>
+            </div>
+          ) : (
+          <div className="flex gap-1 overflow-x-auto border-b border-neutral-100 px-3 py-2.5">
+            {TABS.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className={`flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition ${tab === t.id ? "bg-orange-50 text-orange-700" : "text-neutral-500 hover:bg-neutral-50 hover:text-neutral-800"}`}
+              >
+                <t.icon size={16} />
+                {t.label}
+                {t.id === "schedule" && !!schedules.active?.items.length && <span className="rounded-full bg-neutral-100 px-1.5 text-[11px] font-semibold text-neutral-500">{schedules.active.items.length}</span>}
+                {t.id === "alerts" && state.alert && <span className="h-2 w-2 rounded-full bg-orange-500" />}
+                {t.id === "chat" && chatUnread > 0 && tab !== "chat" && <span className={`grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[11px] font-bold text-[#ffffff] ${chatMentioned ? "bg-orange-600" : "bg-[#404040]"}`}>{chatMentioned ? "@" : ""}{chatUnread}</span>}
+              </button>
+            ))}
+          </div>
+          )}
+          <div data-phone-library className={`min-h-0 flex-1 bg-neutral-50/40 ${phone ? "px-3 py-3" : "p-3 sm:p-4"}`}>
+            {tab === "schedule" && <SchedulePanel schedule={schedules.active} onStage={stage} onLive={goLive} onTrigger={triggerTemplateFromSchedule} onMove={schedules.moveItem} onRemove={schedules.removeItem} onAddSession={schedules.addSession} onUpdateSession={schedules.updateSession} onMoveSession={schedules.moveSession} onRemoveSession={schedules.removeSession} onAssign={schedules.assignItem} onPick={(it) => fireRef.current(it._id, "stage")} triggerCounts={triggerCounts} onOpenMap={() => setMapOpen(true)} onStudio={(scope) => setStudio({ scope })} onPlayShow={playShowFromSchedule} />}
+            {tab === "scripture" && <ScripturePanel bibles={bibles} versionId={versionId} setVersionId={chooseVersion} onManage={user?.isAdmin || offlineMode ? () => setManaging(true) : undefined} onStage={stage} onLive={goLive} onAdd={addToSchedule} onBatch={setBatch} pointsSplitOn={Boolean(state.split?.on)} onPointsSplitOff={() => state.split && patch({ split: { ...state.split, on: false } })} liveReference={state.mode === "live" ? (state.slide?.kind === "scripture" ? state.slide.reference : state.slide?.kind === "scripture2" ? state.slide.left.reference : undefined) : undefined} />}
+            {tab === "split" && <SplitPanel deck={state.split} patch={patch} liveSlide={state.mode === "live" ? state.slide : null} />}
+            {tab === "songs" && <SongsTab onStage={stage} onLive={goLive} onAdd={addToSchedule} liveSlide={state.mode === "live" ? state.slide : null} />}
+            {tab === "announcements" && <AnnouncementsPanel onStage={stage} onLive={goLive} onAdd={addToSchedule} defaultTemplate={state.style.announcementTemplate || undefined} />}
+            {tab === "prayers" && <PrayersPanel onStage={stage} onLive={goLive} onAdd={addToSchedule} look={{ background: state.background, style: state.style }} onScene={(sc) => applyScene(sc)} />}
+            {tab === "quotes" && <QuotesLibraryPanel onStage={stage} onLive={goLive} onAdd={addToSchedule} style={state.style} background={state.background} onStyle={(p) => changeLook({ style: p })} />}
+            {(tab === "backgrounds" || tab === "media") && <MediaPanel key={tab} mode={tab} background={state.background} onBackground={onBackground} onStage={stage} onLive={goLive} onAdd={addToSchedule} style={state.style} onStyle={(p) => changeLook({ style: p })} logoUrl={state.logoUrl} logoKind={state.logoKind} brandLogo={brandLogo} onLogo={setLogoScreen} />}
+            {tab === "templates" && <TemplatesPanel look={{ background: state.background, style: state.style }} onScene={(sc) => applyScene(sc)} onStage={stage} onLive={goLive} onAdd={addToSchedule} onLogo={setTemplateLogo} onBackground={setTemplateBackground} hasBackground={Boolean(state.bgSlide)} hasLogo={Boolean(state.logoSlide)} onClearLogo={() => { patch({ logoSlide: null }); schedules.saveSettings({ background: state.background, style: state.style, logoUrl: state.logoUrl, logoKind: state.logoKind, logoSlide: null, bgSlide: state.bgSlide }); }} />}
+            {tab === "chat" && <ChatPanel key={params.get("room") ?? "none"} initialRoomId={params.get("room")} />}
+            {tab === "alerts" && <AlertsPanel state={state} active={state.alert} onShow={showAlert} onHide={hideAlert} onStyle={restyleAlert} />}
+          </div>
+        </section>
+
+        {/* Monitors + master controls */}
+        {!phone && (
+          <aside className={`flex min-h-0 flex-col gap-4 ${layout === "stage" ? "lg:order-1 lg:flex-row lg:items-start lg:overflow-visible lg:[&>*:first-child]:w-[22rem] lg:[&>*:first-child]:shrink-0 lg:[&>*:not(:first-child)]:min-w-0 lg:[&>*:not(:first-child)]:flex-1" : layout === "mirror" ? "lg:order-1 lg:overflow-y-auto" : "lg:overflow-y-auto"}`}>
+            {sideCards}
+          </aside>
+        )}
+      </div>
+
+      {/* Phones: the screen controls stay in reach, pinned to the bottom. Tap the preview for the Screen sheet (Preview, Live, text look). */}
+      {phone && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.06)]">
+          <button onClick={() => setScreenOpen(true)} aria-label="Open the screen: preview, live and text controls" className="mb-2 flex min-h-[44px] w-full items-center gap-3 rounded-xl px-1 text-left active:bg-neutral-100">
+            <span className={`grid h-9 w-16 shrink-0 place-items-center overflow-hidden rounded-md bg-[#0f172a] px-1 text-center text-[7px] leading-tight text-[#ffffff] ${state.mode === "live" && state.slide ? "ring-2 ring-red-500" : ""} ${state.mode === "black" ? "!bg-black" : ""}`}>
+              {state.mode === "live" && state.slide ? describe(state.slide).slice(0, 48) : state.mode === "logo" ? "LOGO" : state.mode === "black" ? "" : "Nothing on screen"}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5 text-[13px] font-bold text-neutral-800">
+                <span className={`h-2 w-2 shrink-0 rounded-full ${state.mode === "live" && state.slide ? "animate-pulse bg-red-500" : "bg-neutral-300"}`} />
+                <span className="truncate">{liveLabel}{state.mode === "live" && state.slide ? ` · ${describe(state.slide)}` : ""}</span>
+              </span>
+              <span className="block truncate text-xs text-neutral-500">{staged ? `Next: ${describe(staged)}` : "Pick something to show"}</span>
+            </span>
+            <ChevronUp size={18} className="shrink-0 text-neutral-400" />
+          </button>
+          {state.show && (
+            <div className="mb-2 flex items-center gap-2">
+              <span className="shrink-0 text-xs tabular-nums text-neutral-400">
+                {state.show.index + 1}/{state.show.total}
+              </span>
+              {([
+                ["Previous slide", <SkipBack key="p" size={18} />, () => showCommand("prev")],
+                [state.show.playing ? "Pause" : "Play", state.show.playing ? <Pause key="pp" size={18} /> : <Play key="pp" size={18} />, () => showCommand(state.show!.playing ? "pause" : "resume")],
+                ["Next slide", <SkipForward key="n" size={18} />, () => showCommand("next")],
+                ["Stop the slide show", <Square key="s" size={16} />, () => showCommand("stop")],
+              ] as [string, React.ReactNode, () => void][]).map(([label, icon, run]) => (
+                <button key={label} onClick={run} aria-label={label} className="flex h-[44px] flex-1 items-center justify-center rounded-xl bg-neutral-100 text-neutral-700 active:bg-neutral-200">
+                  {icon}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex items-stretch gap-2">
+            <button onClick={() => goLive()} disabled={!staged} className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-orange-600 text-sm font-semibold text-[#ffffff] transition active:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-40">
+              <Play size={16} fill="currentColor" /> Go live
+            </button>
+            {([
+              ["logo", "Logo screen", <Sparkles key="l" size={18} />],
+              ["black", "Black screen", <Moon key="b" size={18} />],
+              ["clear", "Clear screen", <Eraser key="c" size={18} />],
+            ] as [PresentState["mode"], string, React.ReactNode][]).map(([mode, label, icon]) => (
+              <button key={mode} onClick={() => setMode(mode)} aria-label={label} aria-pressed={state.mode === mode} className={`flex h-12 w-12 items-center justify-center rounded-xl border transition ${state.mode === mode ? "border-orange-500 bg-orange-600 text-[#ffffff]" : "border-neutral-200 bg-white text-neutral-700 active:bg-neutral-100"}`}>
+                {icon}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {phone && (
+        <PhoneMenu
+          open={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          serviceName={schedules.active?.name || session.scheduleName}
+          outputOnline={online}
+          connected={online}
+          onToggleOutput={() => (online ? presentClose() : void openOutput())}
+          onEnd={() => endService(true)}
+          nearbyRemote={Boolean(nearbyRemote)}
+          kiosk={kiosk}
+          offlineMode={offlineMode}
+          onRefresh={() => setConfirmReload(true)}
+          list={schedules.list}
+          active={schedules.active}
+          onSwitchSchedule={schedules.switchTo}
+          onCreateSchedule={(name) => schedules.create(name)}
+          onRenameSchedule={schedules.rename}
+          onDuplicateSchedule={schedules.duplicate}
+          onDeleteSchedule={schedules.removeActive}
+          wrappers={wrappers}
+          activeWrapperId={activeWrapperId}
+          onPickWrapper={applyWrapper}
+          onManageWrappers={() => setWrapperUi(true)}
+        />
+      )}
+      {phone && libraryOpen && (
+        <LibrarySheet
+          tabs={TABS.map((t) => ({ id: t.id, label: t.label, icon: t.icon, badge: t.id === "chat" && chatUnread > 0 ? String(chatUnread) : t.id === "alerts" && state.alert ? "•" : undefined }))}
+          current={tab}
+          onPick={(id) => setTab(id as TabId)}
+          onClose={() => setLibraryOpen(false)}
+        />
+      )}
+      {phone && screenOpen && (
+        <Modal title="Screen" onClose={() => setScreenOpen(false)}>
+          <div className="flex flex-col gap-4">{sideCards}</div>
+        </Modal>
+      )}
       {toast && (
-        <div className="present-slide-up pointer-events-none fixed bottom-6 left-1/2 z-[70] -translate-x-1/2 rounded-full bg-[#171717] px-4 py-2.5 text-sm font-medium text-[#ffffff] shadow-xl">{toast}</div>
+        <div className="present-slide-up pointer-events-none fixed bottom-32 left-1/2 z-[70] lg:bottom-6 -translate-x-1/2 rounded-full bg-[#171717] px-4 py-2.5 text-sm font-medium text-[#ffffff] shadow-xl">{toast}</div>
       )}
 
       {kiosk && !fullscreen && (

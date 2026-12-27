@@ -115,7 +115,7 @@ export async function draftWithAi(req, res) {
   const out = await callOpenRouterJSON({ system: SYSTEM, user: JSON.stringify({ idea, current: String(req.body?.name ?? '').slice(0, 80) }), maxTokens: 600, temperature: 0.7 }).catch(() => null);
   if (!out?.name || !out?.goal) {
     const why = aiIssue();
-    throw bad(why === 'credits' ? 'The AI writer is paused (out of credit). You can still write the campaign yourself.' : 'The AI couldn’t be reached just now. Try again in a moment, or write it yourself.', 502);
+    throw bad(why === 'credits' ? 'The AI writer is paused (out of credit). You can still write the campaign yourself.' : why === 'model' ? 'The AI model used for writing has been retired by OpenRouter. An admin needs to choose a new one (OPENROUTER_MODEL). You can still write the campaign yourself.' : 'The AI couldn’t be reached just now. Try again in a moment, or write it yourself.', 502);
   }
   res.json({ name: String(out.name).slice(0, 80), goal: String(out.goal).slice(0, 1500), angles: (Array.isArray(out.angles) ? out.angles : []).map((a) => String(a).slice(0, 120)).slice(0, 4) });
 }

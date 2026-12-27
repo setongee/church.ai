@@ -74,6 +74,7 @@ router.post('/songs/find', h(c.findSongs));
 router.post('/songs/translate', h(c.translateLyrics));
 router.post('/songs/translation-look', h(c.setAllTranslationLooks));
 router.post('/songs/import', songUpload.array('files', 50), h(c.importSongs));
+router.post('/songs/import-easyworship', songUpload.fields([{ name: 'songs', maxCount: 1 }, { name: 'words', maxCount: 1 }]), h(c.importEasyWorship));
 router.put('/songs/:id', h(c.updateSong));
 router.delete('/songs/:id', h(c.deleteSong));
 

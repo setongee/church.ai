@@ -2,12 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, BookOpen, CalendarPlus, Columns2, Highlighter, Library, Loader2, Search, Sparkles, X } from "lucide-react";
+import { assistedSuggestions } from "@/lib/offline/assist";
+import { parseReference } from "@/lib/offline/bibleLocal";
+import { downloadSemantic, useSemanticStatus } from "@/lib/offline/semantic";
 import { HIGHLIGHT_COLORS, addScriptureBox, listScriptureBox, bibleBooks, bibleChapter, bibleFind, bibleSmart, type BibleMeta, type BookInfo, type Highlight, type Passage, type ScheduleItemInput, type ScriptureBatch, type ScripturePart, type Slide, type SmartResult } from "@/lib/present";
 import { btnPrimary, Empty, inputCls } from "./ui";
 import { HighlightColors, HighlightEditor } from "./HighlightEditor";
 import { ScriptureBoxModal } from "./ScriptureBoxModal";
 import { HeardButton } from "./HeardButton";
 import { getScriptureMemory, rememberScripture } from "@/lib/scriptureSession";
+import { useIsPhone } from "@/lib/usePhone";
+import { PhoneScripture } from "./ScripturePhone";
 
 interface Props {
   bibles: BibleMeta[];
@@ -138,11 +143,46 @@ function partOf(side: Pick<Side, "passage" | "passageVersion">, range: Range | n
   return { reference: `${side.passage.bookName} ${side.passage.chapter}:${verseLabel(range.from, range.to)}`, version: meta.abbr, text: verses.map((v) => v.text).join(" ") };
 }
 
+// Offers the on-device search by meaning when it isn't on this device yet, and shows it downloading.
+function MeaningPrompt() {
+  const m = useSemanticStatus();
+  if (m.state === "none" || m.state === "error") {
+    return (
+      <div className="flex flex-wrap items-center gap-2 border-b border-sky-100 bg-sky-50 px-4 py-2 text-xs text-sky-900">
+        <span className="min-w-0 flex-1">
+          {m.state === "error" ? `${m.error} ` : ""}
+          Search that understands meaning, and works with no internet: download the on-device model once (about 50 MB).
+        </span>
+        <button onClick={() => void downloadSemantic()} className="rounded-lg bg-sky-600 px-3 py-1 text-xs font-semibold text-[#ffffff] hover:bg-sky-700">
+          {m.state === "error" ? "Try again" : "Download"}
+        </button>
+      </div>
+    );
+  }
+  if (m.state === "downloading") {
+    const pct = m.total ? Math.min(100, Math.round((m.done / m.total) * 100)) : 0;
+    return (
+      <div className="border-b border-sky-100 bg-sky-50 px-4 py-2 text-xs text-sky-900">
+        Downloading the on-device search model… {pct}%
+        <div className="mt-1 h-1 overflow-hidden rounded-full bg-sky-100">
+          <div className="h-full bg-sky-500 transition-all" style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
 export function ScripturePanel({ bibles, versionId, setVersionId, onManage, onStage, onLive, onAdd, liveReference, onBatch, pointsSplitOn, onPointsSplitOff }: Props) {
   // Split view: a second scripture on the right. "linked" = the same verse(s) in another version;
   // otherwise the right side has its own book/chapter/verses to browse.
   const [memory] = useState(getScriptureMemory); // where the panel was when it was last open
+  const phone = useIsPhone(); // the phone shows one scripture at a time (see ScripturePhone.tsx)
   const [split, setSplit] = useState(memory.split && !pointsSplitOn);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a split left on from a bigger screen would stage two scriptures the phone can't show
+    if (phone && split) setSplit(false);
+  }, [phone, split]);
   const [versionB, setVersionB] = useState(memory.versionB);
   const [linked, setLinked] = useState(memory.linked);
   const [focus, setFocus] = useState<"a" | "b">(memory.focus);
@@ -401,32 +441,42 @@ export function ScripturePanel({ bibles, versionId, setVersionId, onManage, onSt
   }
 
   // ---- search / browse the side being shown ----------------------------------------------------------
-  async function find(e?: React.FormEvent) {
+  // `text` searches for that instead of the box (the phone's example chips). Says what happened, for the phone's search sheet.
+  async function find(e?: React.FormEvent, text?: string): Promise<"opened" | "results" | "error" | "none"> {
     e?.preventDefault();
     arriving.current = false;
-    if (!q.trim() || !sideVersionId || finding) return;
+    const query = (text ?? q).trim();
+    if (!query || !sideVersionId || finding) return "none";
     setError("");
     setFinding(true);
     try {
       // Custom keeps the original behaviour: a reference opens it, anything else is a word search.
       const r =
         mode === "custom"
-          ? await bibleFind(sideVersionId, q.trim()).then((f) => (f.type === "search" ? ({ type: "smart", suggestions: [], ai: true, keyword: { total: f.total, results: f.results } } as SmartResult) : f))
-          : await bibleSmart(sideVersionId, q.trim());
+          ? await bibleFind(sideVersionId, query).then((f) => (f.type === "search" ? ({ type: "smart", suggestions: [], ai: true, keyword: { total: f.total, results: f.results } } as SmartResult) : f))
+          : await bibleSmart(sideVersionId, query);
       if (r.type === "passage") {
         // A plain reference: open it.
         const p = r.passage;
         const first = p.verses[0].n;
         const last = p.verses[p.verses.length - 1].n;
-        const whole = p.verses.length > 1 && first === 1 && !q.includes(":");
+        // A whole chapter was asked for when no verse was named ("john 3"); "daniel 3 1 5" names verses 1-5 even without a colon.
+        const whole = p.verses.length > 1 && !parseReference(query)?.verses;
         setResults(null);
         side.goTo(p.book, p.chapter, whole ? null : { from: first, to: last });
         if (doubleEnter.current && !whole) armLive();
+        return "opened";
       } else if (r.type === "smart") {
-        setResults(r);
+        // What helps beyond the words, from this device: Custom gets the built-in stories/topics and the search by meaning; Smart already
+        // has the stories (and the AI), so it only adds the meaning when the AI wasn't available.
+        const extra = await assistedSuggestions(query, (b, c) => bibleChapter(sideVersionId, b, c), { topics: mode === "custom", have: r.suggestions }).catch(() => []);
+        setResults(mode === "custom" || !r.ai ? { ...r, suggestions: [...r.suggestions, ...extra] } : r);
+        return "results";
       }
+      return "none";
     } catch (err) {
       setError(err instanceof Error ? err.message : "Search failed");
+      return "error";
     } finally {
       doubleEnter.current = false;
       setFinding(false);
@@ -465,6 +515,61 @@ export function ScripturePanel({ bibles, versionId, setVersionId, onManage, onSt
           <p>Ask an admin to add a Bible. Only admins can download or import them.</p>
         )}
       </Empty>
+    );
+  }
+
+  if (phone) {
+    return (
+      <>
+        <PhoneScripture
+          bibles={bibles}
+          versionId={versionId}
+          setVersionId={setVersionId}
+          onManage={onManage}
+          books={a.books}
+          book={a.book}
+          chapter={a.chapter}
+          passage={a.passage}
+          sel={a.sel}
+          goTo={(b, c, r) => {
+            arriving.current = false;
+            a.goTo(b, c, r);
+          }}
+          pickVerse={(n) => {
+            arriving.current = false;
+            a.setSel({ from: n, to: n });
+          }}
+          setChapter={(c) => {
+            arriving.current = false;
+            a.setChapter(c);
+          }}
+          loadVerseCount={async (b, c) => {
+            const ch = await bibleChapter(versionId, b, c);
+            return ch.verses.length ? ch.verses[ch.verses.length - 1].n : 0;
+          }}
+          versionAbbr={bibles.find((x) => x.id === versionId)?.abbr ?? ""}
+          error={error || a.error}
+          liveReference={liveReference}
+          q={q}
+          setQ={setQ}
+          mode={mode}
+          chooseMode={chooseMode}
+          finding={finding}
+          results={results}
+          clearResults={() => setResults(null)}
+          find={(text) => find(undefined, text)}
+          armLive={armLive}
+          canAdd={Boolean(slide)}
+          onAddToSchedule={() => {
+            if (slide?.kind === "scripture") onAdd({ type: "scripture", title: slide.reference, subtitle: slide.version, slides: [slide] });
+          }}
+          boxCount={boxCount}
+          openBox={() => setBoxOpen(true)}
+          saveToBox={() => void addToBox()}
+          boxNote={boxNote}
+        />
+        {boxOpen && <ScriptureBoxModal refreshKey={boxKey} onClose={() => setBoxOpen(false)} onStage={onStage} onLive={onLive} onAdd={onAdd} onCount={setBoxCount} />}
+      </>
     );
   }
 
@@ -654,6 +759,7 @@ export function ScripturePanel({ bibles, versionId, setVersionId, onManage, onSt
               </div>
               {results && (
                 <>
+                  <MeaningPrompt />
                   {!results.ai && (
                     <p className="border-b border-amber-100 bg-amber-50 px-4 py-2 text-xs text-amber-900">
                       {results.aiIssue === "credits" ? "AI search is paused — the OpenRouter key is out of credit (add credit at openrouter.ai to turn it back on). " : "AI search isn’t reachable right now. "}
