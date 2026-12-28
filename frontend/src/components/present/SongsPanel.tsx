@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookMarked, CalendarPlus, FileUp, Loader2, Music2, Languages, Parentheses, Pencil, Plus, Search, Sparkles, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useIsPhone } from "@/lib/usePhone";
+import { BookMarked, CalendarPlus, FileUp, Loader2, Music2, Languages, Parentheses, Pencil, Play, Plus, Search, Sparkles, Trash2 } from "lucide-react";
 import { EFFECT_COLORS, EFFECT_SPEEDS, TEXT_EFFECTS, deleteSong, importSongs, listSongs, applyTranslationLookToAll, DEFAULT_TRANSLATION_LOOK, isTranslationLine, saveSong, songSlides, titleCase, toggleTranslationLines, translateLyrics, type TranslationLook, type EffectSpeed, type ScheduleItemInput, type Slide, type Song, type SongImportResult, type TextEffect } from "@/lib/present";
 import { FxText, SongText } from "./FxText";
 import { SongFinder } from "./SongFinder";
@@ -35,6 +36,10 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
   const [songs, setSongs] = useState<Song[] | null>(null);
   const [q, setQ] = useState("");
   const [activeId, setActiveId] = useState("");
+  // Phones: the song's slides and actions open in a bottom sheet (the second column would be a screen below the list).
+  const phone = useIsPhone();
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [fxOpen, setFxOpen] = useState(false);
   const [slideIdx, setSlideIdx] = useState(-1);
   const [editing, setEditing] = useState<{ id?: string; draft: Draft; tab?: "lyrics" | "prefs" } | null>(null);
   const [error, setError] = useState("");
@@ -233,6 +238,7 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
           <Sparkles size={16} /> Find lyrics
         </button>
         )}
+        {phone && error && !detailOpen && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
         <div className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-white p-1.5">
           {songs === null && <p className="p-4 text-center text-sm text-neutral-400">Loading…</p>}
           {songs?.length === 0 && <p className="p-4 text-center text-sm text-neutral-400">{q ? `No ${noun}s match.` : `No ${noun}s yet.`}</p>}
@@ -242,8 +248,9 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
               onClick={() => {
                 setActiveId(s._id);
                 setSlideIdx(-1);
+                setDetailOpen(true);
               }}
-              className={`block w-full rounded-lg px-3 py-2 text-left transition ${s._id === activeId ? "bg-orange-50" : "hover:bg-neutral-50"}`}
+              className={`block w-full rounded-lg px-3 py-2 text-left transition max-lg:min-h-[52px] max-lg:py-3 ${s._id === activeId ? "bg-orange-50" : "hover:bg-neutral-50"}`}
             >
               <span className={`block truncate text-sm font-medium ${s._id === activeId ? "text-orange-700" : "text-neutral-900"}`}>
                 {hymns && s.number && <span className="mr-2 inline-block min-w-[1.75rem] text-xs font-bold tabular-nums text-orange-600">{s.number}</span>}
@@ -255,7 +262,7 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
         </div>
       </div>
 
-      <div tabIndex={0} onKeyDown={onKeyDown} className="min-h-0 overflow-y-auto rounded-xl bg-white p-4 outline-none">
+      <DetailShell phone={phone} open={detailOpen && Boolean(active)} title={active ? `${hymns && active.number ? `${active.number}. ` : ""}${titleCase(active.title)}` : ""} onClose={() => setDetailOpen(false)} onKeyDown={onKeyDown}>
         {error && <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
         {!active ? (
           <Empty icon={<Music2 size={22} />} title={`Pick a ${noun}`}>
@@ -263,12 +270,13 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
           </Empty>
         ) : (
           <>
-            <div className="mb-4 flex items-start justify-between gap-3">
-              <div className="min-w-0">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 max-lg:hidden">
                 <h3 className="truncate text-lg font-semibold text-neutral-900">{hymns && active.number ? `${active.number}. ` : ""}{titleCase(active.title)}</h3>
                 <p className="text-xs text-neutral-400">{[active.author, `${slides.length} slides`].filter(Boolean).join(" · ")}</p>
               </div>
-              <div className="flex gap-1.5">
+              <p className="w-full text-xs text-neutral-400 lg:hidden">{[active.author, `${slides.length} slides`].filter(Boolean).join(" · ")}</p>
+              <div className="flex w-full gap-1.5 lg:w-auto [&>button]:max-lg:min-h-[44px] [&>button]:max-lg:flex-1">
                 <button onClick={() => onAdd({ type: "song", title: titleCase(active.title), subtitle: active.author, slides })} className={btnGhost}>
                   <CalendarPlus size={15} /> Add to schedule
                 </button>
@@ -280,7 +288,13 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
                 </button>
               </div>
             </div>
-            <div className="mb-4 space-y-2.5 rounded-xl bg-neutral-50 p-3">
+            {phone && (
+              <button onClick={() => setFxOpen((o) => !o)} aria-expanded={fxOpen} className="mb-3 flex min-h-[44px] w-full items-center justify-between rounded-xl bg-neutral-50 px-3 text-left text-sm font-semibold text-neutral-700">
+                Text effect{currentFx ? ` · ${TEXT_EFFECTS.find((e) => e.id === currentFx.id)?.label ?? ""}` : ""}
+                <span className="text-neutral-400">{fxOpen ? "▲" : "▼"}</span>
+              </button>
+            )}
+            <div className={`mb-4 space-y-2.5 rounded-xl bg-neutral-50 p-3 ${phone && !fxOpen ? "hidden" : ""}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-widest text-neutral-400">Text effect</span>
                 <div className="flex rounded-lg bg-white p-0.5 text-xs font-semibold" role="group" aria-label="Apply effect to">
@@ -331,12 +345,14 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
               {slideIdx < 0 && <p className="text-xs text-neutral-400">Pick a slide below to preview an effect, or set one for the whole song.</p>}
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
-              {slides.map((s, i) => (
+              {slides.map((s, i) => {
+                const onAir = Boolean(liveSlide && sameSong(s, liveSlide));
+                return (
+                <div key={i} className="relative">
                 <button
-                  key={i}
                   onClick={() => pick(i)}
                   onDoubleClick={() => onLive(s)}
-                  className={`rounded-xl border p-3.5 text-left transition ${i === slideIdx ? "border-orange-300 bg-orange-50 ring-2 ring-orange-500/10" : "border-neutral-100 bg-neutral-50/60 hover:border-neutral-200"}`}
+                  className={`block w-full rounded-xl border p-3.5 text-left transition max-lg:pr-16 ${onAir ? "shadow-[inset_4px_0_0_#dc2626]" : ""} ${i === slideIdx ? "border-orange-300 bg-orange-50 ring-2 ring-orange-500/10" : "border-neutral-100 bg-neutral-50/60 hover:border-neutral-200"}`}
                 >
                   {s.kind === "song" && (
                     <>
@@ -348,12 +364,25 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
                     </>
                   )}
                 </button>
-              ))}
+                <button
+                  onClick={() => {
+                    pick(i);
+                    onLive(s);
+                  }}
+                  aria-label={`Put slide ${i + 1} on screen`}
+                  className="absolute right-2.5 top-1/2 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-orange-600 text-[#ffffff] active:bg-orange-700 lg:hidden"
+                >
+                  <Play size={16} fill="currentColor" />
+                </button>
+                </div>
+                );
+              })}
             </div>
-            <p className="mt-4 text-xs text-neutral-400">Click to preview · Double-click or Enter to go live · Arrow keys to step through</p>
+            <p className="mt-4 text-xs text-neutral-400 max-lg:hidden">Click to preview · Double-click or Enter to go live · Arrow keys to step through</p>
+            <p className="mt-3 text-xs text-neutral-400 lg:hidden">Tap a slide to preview it. Tap ▶ to put it on screen.</p>
           </>
         )}
-      </div>
+      </DetailShell>
 
       {finding && (
         <SongFinder
@@ -538,6 +567,16 @@ export function SongsPanel({ onStage, onLive, onAdd, liveSlide, category = "song
 }
 
 // The Songs tab: opens on the church's own songs (Custom); the hymn book is the other tab.
+// The song's slides and actions: the second column on a desktop, a bottom sheet on a phone (closed until a song is tapped).
+function DetailShell({ phone, open, title, onClose, onKeyDown, children }: { phone: boolean; open: boolean; title: string; onClose: () => void; onKeyDown: (e: React.KeyboardEvent) => void; children: ReactNode }) {
+  if (phone) return open ? <Modal title={title} onClose={onClose}>{children}</Modal> : null;
+  return (
+    <div tabIndex={0} onKeyDown={onKeyDown} className="min-h-0 overflow-y-auto rounded-xl bg-white p-4 outline-none">
+      {children}
+    </div>
+  );
+}
+
 export function SongsTab(props: Omit<Props, "category">) {
   const [sub, setSub] = useState<"hymn" | "song">("song");
   return (
